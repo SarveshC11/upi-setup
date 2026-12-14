@@ -95,3 +95,20 @@ def test_engine_scores_31500_payments_fast():
     t = time.perf_counter()
     pol(df)
     assert time.perf_counter() - t < 0.2
+
+
+def test_genuine_outcome_draws_are_seeded_and_do_not_shift_payment_signals():
+    from sim.generate import generate
+
+    cfg = load_config()
+    legit_first, attacks_first = generate(cfg, 101)
+    legit_second, attacks_second = generate(cfg, 101)
+
+    assert legit_first["u"].between(0, 1, inclusive="left").all()
+    assert legit_first["u"].nunique() > 1
+    pd.testing.assert_frame_equal(
+        legit_first.drop(columns="u"),
+        legit_second.drop(columns="u"),
+    )
+    pd.testing.assert_series_equal(legit_first["u"], legit_second["u"])
+    pd.testing.assert_frame_equal(attacks_first, attacks_second)

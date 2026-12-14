@@ -1,7 +1,7 @@
 import pandas as pd
 
 from common.config import load_config
-from eval.metrics import evaluate
+from eval.metrics import evaluate, sweep
 
 A = load_config().costs
 
@@ -36,3 +36,19 @@ def test_pin_only_changes_nothing():
     attacks = pd.DataFrame({"attack_type": ["stolen"] * 3, "amount": [100.0] * 3, "u": [0.1] * 3})
     m = evaluate(lambda df: pd.Series(["0"] * len(df)), legit, attacks, A)
     assert m["friction"] == 0 and m["prevented"] == 0
+
+
+def test_sweep_uses_custom_policy_factory():
+    legit = pd.DataFrame({"u": [0.5]})
+    attacks = pd.DataFrame({"attack_type": ["simswap"], "amount": [100.0], "u": [0.5]})
+    called_with = []
+
+    def make_policy(shift):
+        called_with.append(shift)
+        return lambda df: pd.Series(["1"] * len(df), index=df.index)
+
+    rows = sweep({}, legit, attacks, A, [0, 3], make_policy=make_policy)
+
+    assert called_with == [0, 3]
+    assert [row["shift"] for row in rows] == [0, 3]
+    assert all(row["extra"] == 1000 for row in rows)

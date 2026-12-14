@@ -58,6 +58,7 @@ def generate(
     n_att = cfg.sizes.attacks_per_type if attacks_per_type is None else attacks_per_type
     rng = make_rng(seed)
     ev = make_side_rng(seed, 1)
+    legit_outcome_rng = make_side_rng(seed, 2)
 
     # --- genuine payments
     user_median = user_medians(cfg, rng)
@@ -85,6 +86,7 @@ def generate(
                           _NETS[rng.choice(3, size=n, p=[lp.network.home, lp.network.mobile,
                                                           lp.network.public])],
                           _pick(rng, lp.fri, n))
+    legit_df["u"] = legit_outcome_rng.random(n)
 
     # --- attacks
     parts = []

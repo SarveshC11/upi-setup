@@ -7,7 +7,7 @@ import numpy as np
 
 
 def make_rng(seed: int) -> np.random.Generator:
-    """Main stream for a seed. Genuine payments, attack signals and `u` all come from here."""
+    """Main stream for generating genuine payments and attack signals."""
     return np.random.default_rng(seed)
 
 

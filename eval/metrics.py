@@ -7,7 +7,7 @@ run_experiment) replaces this; evaluate() and sweep() must keep these signatures
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -77,10 +77,17 @@ def evaluate(policy: Policy, legit: pd.DataFrame, attacks: pd.DataFrame,
 
 def sweep(weights: Mapping[str, int], legit: pd.DataFrame, attacks: pd.DataFrame,
           assume: CostConfig, shifts: Iterable[int],
-          thresholds: Sequence[int] = DEFAULT_THRESHOLDS) -> list[dict]:
+          thresholds: Sequence[int] = DEFAULT_THRESHOLDS,
+          make_policy: Callable[[int], Policy] | None = None) -> list[dict]:
+    """Evaluate the default engine or a caller-provided policy factory at each shift."""
     out = []
     for d in shifts:
-        m = evaluate(make_engine(weights, d, thresholds), legit, attacks, assume)
+        policy = (
+            make_policy(d)
+            if make_policy is not None
+            else make_engine(weights, d, thresholds)
+        )
+        m = evaluate(policy, legit, attacks, assume)
         out.append({"shift": int(d), **m})
     return out
 
