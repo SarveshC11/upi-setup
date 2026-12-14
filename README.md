@@ -70,7 +70,7 @@ Unknown or missing keys raise `ConfigError` with the full key path, for example
 | `POST /policy` | partial update `{"weights": {...}, "shift": -10, "thresholds": [..]}` or `{"reset": true}` |
 | `POST /score` | score one payment, with breakdown |
 | `POST /score/batch` | `{"payments": [...]}` (max 1000) |
-| `POST /compare` | engine result plus each baseline's tier |
+| `POST /compare` | engine and baseline tiers, plus an optional ML challenger result |
 | `POST /simulate` | small seeded simulation, returns the trade-off curve and baseline points |
 | `GET /decisions?limit=50` | recent decision-log entries, newest first |
 | `/ui/` | the web app |
@@ -84,7 +84,16 @@ curl -s localhost:8000/score -H "Content-Type: application/json" -d '{"amount":4
 #               {"signal":"remote","points":30}],"thresholds":[20,50,70],"policy_version":"..."}
 ```
 
-Environment variables: `UPI_CONFIG` (config path) and `UPI_DECISION_LOG` (log path).
+Environment variables: `UPI_CONFIG` (config path), `UPI_DECISION_LOG` (log path), and
+`UPI_ML_MODEL` (optional path to a trusted ML artifact). When set, `/compare` returns an ML
+probability and recommended tier alongside the rules-engine result. The ML result is advisory;
+the existing rules engine remains in control.
+
+The ML classifier trains on generated attack labels and includes a configured stress set for
+high-value payments to new payees (`ml_training` in `configs/default.yaml`). By default this
+set labels 80% of 10×–200× payments as attacks and 20% as genuine examples. This is an explicit
+synthetic assumption, not an observed fraud rate; retrain and re-export the artifact after
+changing the training code or this configuration.
 
 ## Web app
 

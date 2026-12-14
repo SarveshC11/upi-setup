@@ -291,6 +291,19 @@ class BaselineConfig(_Strict):
         return True
 
 
+class MLTrainingConfig(_Strict):
+    high_value_new_payee_rows_per_seed: int = Field(ge=2)
+    high_value_new_payee_attack_share: float = Field(gt=0, lt=1)
+    high_value_new_payee_min_ratio: float = Field(gt=1)
+    high_value_new_payee_max_ratio: float = Field(gt=1)
+
+    @model_validator(mode="after")
+    def _valid_ratio_range(self) -> MLTrainingConfig:
+        if self.high_value_new_payee_min_ratio >= self.high_value_new_payee_max_ratio:
+            raise ValueError("high-value new-payee max ratio must exceed min ratio")
+        return self
+
+
 class SweepRange(_Strict):
     start: int
     stop: int
@@ -367,6 +380,7 @@ class Config(_Strict):
     policy: PolicyConfig
     costs: CostConfig
     baselines: BaselineConfig
+    ml_training: MLTrainingConfig
     experiment: ExperimentConfig
     service: ServiceConfig
 

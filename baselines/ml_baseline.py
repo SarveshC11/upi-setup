@@ -4,8 +4,8 @@ A gradient-boosted classifier on the same signals. Its attack probability is tur
 0..100 score and then into tiers with the same thresholds and strictness shift as the engine,
 so it draws its own trade-off curve instead of sitting at one arbitrary point.
 
-Caveat: it is trained on data from the same synthetic generator, so it knows the attack
-signatures. Treat it as an upper-bound reference, not as a fair real-world competitor.
+Caveat: it is trained on synthetic attack labels and an explicit high-value new-payee stress
+set. Treat its probabilities as synthetic assumptions, not as real-world fraud rates.
 """
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 
-from sim.generate import generate
+from sim.generate import COLUMNS, generate
+from sim.rng import make_side_rng
 
 BASE_THRESHOLDS = (20, 50, 70)
 
@@ -48,12 +49,47 @@ def train_ml(cfg, seeds) -> MLScorer:
     frames = []
     for s in seeds:
         legit, attacks = generate(cfg, s)
-        frames += [legit, attacks]
+        frames += [legit, attacks, high_value_new_payee_examples(cfg, s)]
     data = pd.concat(frames, ignore_index=True)
     y = (data["kind"] == "attack").to_numpy()
     model = HistGradientBoostingClassifier(max_iter=100, learning_rate=0.1, random_state=0)
     model.fit(features(data), y)
     return MLScorer(model)
+
+
+def high_value_new_payee_examples(cfg, seed: int) -> pd.DataFrame:
+    """Create training-only cases for the configured high-value new-payee assumption."""
+    spec = cfg.ml_training
+    n = spec.high_value_new_payee_rows_per_seed
+    n_attack = min(n - 1, max(1, round(n * spec.high_value_new_payee_attack_share)))
+    labels = np.array(["attack"] * n_attack + ["legit"] * (n - n_attack), dtype=object)
+    rng = make_side_rng(seed, 3)
+    rng.shuffle(labels)
+    ratio = np.exp(rng.uniform(
+        np.log(spec.high_value_new_payee_min_ratio),
+        np.log(spec.high_value_new_payee_max_ratio),
+        n,
+    ))
+    median = np.full(n, 250, dtype=int)
+    attack_type = np.full(n, None, dtype=object)
+    attack_type[labels == "attack"] = "stolen"
+    df = pd.DataFrame({
+        "kind": labels,
+        "attack_type": attack_type,
+        "median": median,
+        "ratio": ratio,
+        "amount": np.maximum(1, np.rint(median * ratio)).astype(int),
+        "new_device": np.zeros(n, dtype=bool),
+        "network": np.full(n, "home", dtype=object),
+        "new_payee": np.ones(n, dtype=bool),
+        "velocity": np.zeros(n, dtype=bool),
+        "sim_change": np.zeros(n, dtype=bool),
+        "remote": np.zeros(n, dtype=bool),
+        "far_location": np.zeros(n, dtype=bool),
+        "fri": np.zeros(n, dtype=int),
+        "u": rng.random(n),
+    })
+    return df[COLUMNS]
 
 
 def make_ml_engine(scorer: MLScorer, shift: int = 0, thresholds=BASE_THRESHOLDS):

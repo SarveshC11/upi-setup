@@ -139,6 +139,12 @@ baselines:
   fri_block_level: 3             # fri >= this -> tier 3
   fri_warn_level: 1              # fri >= this (and below block) -> W
 
+ml_training:
+  high_value_new_payee_rows_per_seed: 3000
+  high_value_new_payee_attack_share: 0.8
+  high_value_new_payee_min_ratio: 10
+  high_value_new_payee_max_ratio: 200
+
 experiment:
   sweep_shifts: {start: -30, stop: 60, step: 3}
   sensitivity_factors: [0.5, 1.0, 2.0]
