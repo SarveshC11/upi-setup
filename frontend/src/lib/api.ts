@@ -30,6 +30,15 @@ export interface CompareResult {
   engine: ScoreResult
   baselines: Record<string, Tier>
   tier_names: Record<Tier, string>
+  ml: MLChallengerResult | null
+}
+
+export interface MLChallengerResult {
+  attack_probability: number
+  risk_score: number
+  recommended_tier: Tier
+  tier_name: string
+  model_version: string
 }
 
 export interface Policy {

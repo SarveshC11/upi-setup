@@ -16,7 +16,8 @@ def log_path(tmp_path):
 
 
 @pytest.fixture()
-def client(log_path):
+def client(log_path, monkeypatch):
+    monkeypatch.delenv("UPI_ML_MODEL", raising=False)
     return TestClient(create_app(DEFAULT_CONFIG, log_path))
 
 
@@ -109,6 +110,7 @@ def test_compare(client):
     big_fri = {**SCREENSHARE, "fri": 3}
     body = client.post("/compare", json=big_fri).json()
     assert body["engine"]["tier"] == "3"
+    assert body["ml"] is None
     assert body["baselines"] == {"pin_only": "0", "always_strict": "1",
                                  "amount_rule": "1", "fri_only": "3"}
     small = payment(amount=288, median=400, network="mobile", fri=1)

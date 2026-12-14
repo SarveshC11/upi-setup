@@ -134,6 +134,44 @@ export function DecisionCard({ result, stale }: { result: CompareResult | null; 
 
         <Separator />
 
+        <div className="grid gap-2 rounded-lg border bg-muted/30 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-medium">ML challenger</p>
+            <span className="text-[11px] text-muted-foreground">Recommendation only</span>
+          </div>
+          {result.ml ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs text-muted-foreground">Estimated attack probability</p>
+                  <p className="font-mono text-2xl font-semibold tabular">
+                    {(result.ml.attack_probability * 100).toFixed(1)}%
+                    <span className="ml-2 text-sm font-medium text-muted-foreground">
+                      ML score {result.ml.risk_score}/100
+                    </span>
+                  </p>
+                </div>
+                <TierBadge
+                  tier={result.ml.recommended_tier}
+                  label={`Suggested: ${result.ml.tier_name}`}
+                />
+              </div>
+              <p className="font-mono text-[10px] text-muted-foreground">
+                Model {result.ml.model_version}; does not control the rule-engine decision.
+              </p>
+              <p className="text-xs text-muted-foreground">
+                ML score is probability × 100; the engine score adds rule points. They use different scales.
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No ML model loaded. Set UPI_ML_MODEL to enable this comparison.
+            </p>
+          )}
+        </div>
+
+        <Separator />
+
         <div className="grid gap-2">
           <p className="text-xs font-medium text-muted-foreground">Same payment under the simpler rules</p>
           <div className="grid gap-1.5">

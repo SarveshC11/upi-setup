@@ -58,10 +58,19 @@ class BatchResponse(BaseModel):
     policy_version: str
 
 
+class MLChallengerResponse(BaseModel):
+    attack_probability: float = Field(ge=0, le=1)
+    risk_score: int = Field(ge=0, le=100)
+    recommended_tier: Tier
+    tier_name: str
+    model_version: str
+
+
 class CompareResponse(BaseModel):
     engine: ScoreResponse
     baselines: dict[str, Tier]
     tier_names: dict[str, str]
+    ml: MLChallengerResponse | None = None
 
 
 class PolicyView(BaseModel):

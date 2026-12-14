@@ -3,6 +3,7 @@
 Run:  uvicorn service.api:app --port 8000      then open http://127.0.0.1:8000/
 Env:  UPI_CONFIG        path to the YAML config (default configs/default.yaml)
       UPI_DECISION_LOG  path to the JSON-lines decision log (default from config)
+      UPI_ML_MODEL     optional trusted joblib artifact for /compare
 """
 
 from __future__ import annotations
@@ -103,6 +104,41 @@ def _resolve(path: str | Path) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+def _load_ml_challenger(path: str | None):
+    if path is None:
+        return None
+
+    model_path = _resolve(path)
+    if not model_path.is_file():
+        raise FileNotFoundError(f"ML model artifact not found: {model_path}")
+
+    import joblib
+    import sklearn
+
+    artifact = joblib.load(model_path)
+    if not isinstance(artifact, dict):
+        raise TypeError("ML model artifact must be a metadata dictionary")
+    if artifact.get("feature_schema_version") != 1:
+        raise ValueError("ML model artifact has an unsupported feature schema version")
+    model_version = artifact.get("model_version")
+    if not isinstance(model_version, str) or not model_version:
+        raise ValueError("ML model artifact must include a model_version")
+    artifact_sklearn_version = artifact.get("sklearn_version")
+    if artifact_sklearn_version != sklearn.__version__:
+        raise RuntimeError(
+            "ML model was saved with scikit-learn "
+            f"{artifact_sklearn_version!r}, but the service has {sklearn.__version__!r}; "
+            "install the matching version and restart"
+        )
+
+    from baselines.ml_baseline import MLScorer
+
+    model = artifact.get("model")
+    if not callable(getattr(model, "predict_proba", None)):
+        raise TypeError("ML model artifact does not contain a probability classifier")
+    return MLScorer(model), model_version
+
+
 def create_app(config_path: str | Path | None = None,
                log_path: str | Path | None = None) -> FastAPI:
     cfg = load_config(_resolve(config_path or os.environ.get("UPI_CONFIG",
@@ -111,6 +147,7 @@ def create_app(config_path: str | Path | None = None,
                                                           cfg.service.decision_log_path)))
     tier_names = cfg.service.tier_names.as_dict()
     baselines = get_baselines(cfg)
+    ml_challenger = _load_ml_challenger(os.environ.get("UPI_ML_MODEL"))
     lock = threading.Lock()
     state = {"policy": PolicyState.from_config(cfg)}
 
@@ -215,10 +252,26 @@ def create_app(config_path: str | Path | None = None,
         check_amount(p)
         pol = current()
         df = pd.DataFrame([p.to_record()])
+        ml_result = None
+        if ml_challenger is not None:
+            from baselines.ml_baseline import features
+
+            ml_scorer, model_version = ml_challenger
+            probability = float(ml_scorer.model.predict_proba(features(df))[0, 1])
+            risk_score = int(ml_scorer.score_df(df)[0])
+            recommended_tier = tier_for(risk_score, pol.base_thresholds, pol.shift)
+            ml_result = {
+                "attack_probability": probability,
+                "risk_score": risk_score,
+                "recommended_tier": recommended_tier,
+                "tier_name": tier_names[recommended_tier],
+                "model_version": model_version,
+            }
         return {
             "engine": score_one(p, pol),
             "baselines": {name: str(fn(df).iloc[0]) for name, fn in baselines.items()},
             "tier_names": tier_names,
+            "ml": ml_result,
         }
 
     @app.post("/simulate", response_model=SimulateResponse)
