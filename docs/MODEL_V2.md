@@ -40,6 +40,10 @@ Data v2 changes that:
 | `configs/model/risk_v3.yaml` | Which model to save, tier budgets, rules floor, latency budget |
 | `baselines/train_risk_model.py` | Trains the chosen model and saves `models/upi-risk-v3.joblib` + `.json` |
 | `tests/test_train_risk_model.py` | Saved file contents, tier budgets, config validation |
+| `configs/model/receiver_guard.yaml` | Layer 2 settings: what sets the bit, guard thresholds |
+| `policy/receiver_guard.py` | The manipulation bit and the receiving-account guard |
+| `eval/receiver_guard_eval.py` | Checks layer 2 on validation seeds, writes `results/receiver_guard_v1/` |
+| `tests/test_receiver_guard.py` | Guard behaviour on hand-made cases (mules, busy shops, abusers, fading) |
 
 ## Run it
 
@@ -133,6 +137,75 @@ These are what the later policy simulation needs; none of them are model inputs.
   `scenario`, `evasive`, `reported`, `report_delay_hours`, `ring_id`, IDs, `u`) is ever a model
   feature.
 
+## Step 2: layer 2, the manipulation bit and the receiving-account guard
+
+Layer 1 (risk model + rules) decides about one payment on the payer's side. Layer 2 decides
+about one receiving account across many payments, before any victim has complained.
+
+- **The bit** (`policy/receiver_guard.py: manipulation_bit`): 1 when a manipulation context is
+  present (on a call, remote-access app, opened from a link, QR to a new payee, or a collect
+  request) AND the risk model's score is at least its step-up threshold. Only this bit would
+  travel with the payment; no call logs or app lists.
+- **The guard** (`run_guard`): per receiving account, flags from different payers add up to a
+  fading score (each counts `min(1, amount / ₹2,000)`, half-life 24 h, forgotten after 7 days;
+  one payer counts once). Incoming money is held for 48 h when the score is at least 2, at least
+  3 distinct payers are flagged, and they are at least half of the account's recent payers.
+  It reads only payer, payee, time and amount, never labels.
+- **Settings**: `configs/model/receiver_guard.yaml`. `min_flagged_share` was set to 0.50 on
+  validation seeds (0.30 wrongly held one honest account).
+- **Check**: `python -m eval.receiver_guard_eval --out results/receiver_guard_v1` (about 30 s).
+  Validation seeds only; test seeds are kept for the policy comparison.
+
+Validation results (synthetic): the bit is set on about 93% of manipulation-scam payments,
+16% of takeover attacks and 3.8% of ordinary honest payments. The guard holds about 66% of mule
+accounts (73% of rented old ones) and 40% of scam money on arrival, after a median of 2 to 3
+victims; no honest account and no abuse-targeted shop was held. "On arrival" excludes money the
+mule received before the hold; following that money along the hops is step 3.
+
+## Step 2b: a messier world and a real-world guard (v2)
+
+The first guard check was too easy: we had designed both the world and the defence. Step 2b
+adds the cases that should trip it up, then redesigns the guard to cope with them.
+
+**New in the simulated world** (`configs/data/v2.yaml`)
+- Honest look-alike accounts (`network.lookalike_scenarios`): small online sellers, donation
+  drives and landlords. Each gets a burst of new payers over a few days, many on a call or
+  paying by QR or link, exactly like a mule.
+- Mixed-use mules (`network.mixed_use_mule_share`): 30% of mules are real people's rented
+  accounts that also receive ordinary payments.
+- Stronger troublemakers (`abuse`): 10 people paying real amounts (₹500 to ₹3,000) to one of
+  the 200 busiest shops over 6 hours.
+- Honest outgoing payments (`honest_outflows`, `generate_outflows`): keepers (slow, partial),
+  sweepers (move the day's takings to savings within hours), fast payers (pay a supplier within
+  hours) and bulk transfers (a donation drive passing everything on after days).
+- Patient mules (`hops.slow_mule_share`): 20% wait 6 hours to 2 days before the first hop.
+- 10 guard-validation periods (`seeds.guard_validation`), with ranges across periods.
+
+**Guard v2** (`run_guard_v2`, settings `outflow_hold` in `configs/model/receiver_guard.yaml`)
+1. Pooled manipulation bits only put an account on a quiet **watch** for 72 hours.
+2. While watched, an **outgoing** transfer of at least ₹1,000 is **paused** when the account is
+   passing money straight through: outgoing in the last 48 hours / incoming in the last 48 hours
+   is at least 0.7. With less than ₹1,000 of recent income nothing counts as pass-through.
+3. The account holder releases the pause with a quick identity check (assumed 15 minutes for
+   honest people). Fresh mule accounts never pass; a rented real person passes 50% of the time
+   (an assumption in `simulation_assumptions`).
+
+This mirrors a debit hold, like today's complaint-driven freezes, but starts before anyone
+complains, and only bites when money is moving on fast.
+
+**Results** (10 guard-validation periods, synthetic; `results/receiver_guard_v1/report.md`)
+
+| | Guard v1 (hold incoming) | Guard v2 |
+|---|---|---|
+| Honest look-alike accounts affected per period | about 28 of 47, money frozen 48 h | about 7 of 47, a transfer paused about 15 min |
+| Ordinary honest accounts affected | about 0.1 | 0 |
+| Scam money that never left the mule | not measured (v1 measures money held on arrival) | about 30% (24 to 36%) |
+
+Guard v2 stops about 45% of the money sent to fresh mule accounts but only about 13 to 15% at
+rented or mixed-use accounts, mostly because half of rented account holders are assumed to pass
+the identity check. Settings were chosen on these validation periods (flagged share 0.30,
+pass-through 0.7); the policy comparison will report on untouched test seeds.
+
 ## Train and save the chosen model
 
 ```bash
@@ -181,6 +254,10 @@ seeds (test seeds are never used for the choice):
 1. Only systems that **never lowered the score** when a risk signal was switched on are
    eligible (`monotonic_violation_rate == 0`, all v2 features).
 2. Among those, the highest validation average precision wins.
+
+3. Within 0.01 average precision of the best eligible system (a statistical tie), the model
+   that needs no extra library wins: `histgb_monotonic` (scikit-learn), then LightGBM, then
+   XGBoost. After step 2b the three monotonic models were within 0.006 of each other.
 
 Unconstrained models are slightly more accurate (about 0.02 AP on validation) but can lower
 a payment's risk when it becomes more suspicious. In a live demo, or to an attacker, that

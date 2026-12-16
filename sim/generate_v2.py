@@ -84,12 +84,15 @@ class Seeds(_Strict):
     train: list[int]
     validation: list[int]
     test: list[int]
+    guard_validation: list[int]       # periods for tuning layer 2 (may include validation)
 
     @model_validator(mode="after")
     def _disjoint(self):
         a, b, c = set(self.train), set(self.validation), set(self.test)
         if a & b or a & c or b & c:
             raise ValueError("train, validation and test seeds must not overlap")
+        if set(self.guard_validation) & (a | c):
+            raise ValueError("guard_validation seeds must not overlap train or test seeds")
         return self
 
 
@@ -117,8 +120,15 @@ class Network(_Strict):
     mules_per_ring: tuple[int, int]
     rented_aged_mule_share: float = Field(ge=0, le=1)
     aged_mule_payee_age_days: dict[str, Any]
+    mixed_use_mule_share: float = Field(ge=0, le=1)
+    honest_payments_per_mixed_mule: dict[str, Any]
+    lookalike_scenarios: list[str]
+    payers_per_lookalike: dict[str, Any]
+    lookalike_active_days: dict[str, Any]
 
-    @field_validator("victims_per_mule", "mule_active_days", "aged_mule_payee_age_days")
+    @field_validator("victims_per_mule", "mule_active_days", "aged_mule_payee_age_days",
+                     "honest_payments_per_mixed_mule", "payers_per_lookalike",
+                     "lookalike_active_days")
     @classmethod
     def _numeric(cls, v, info):
         _check_spec(info.field_name, v)
@@ -153,8 +163,10 @@ class Hops(_Strict):
     delay_minutes: dict[str, Any]
     layers: tuple[int, int]
     next_accounts_per_mule: tuple[int, int]
+    slow_mule_share: float = Field(ge=0, le=1)
+    slow_first_hop_minutes: dict[str, Any]
 
-    @field_validator("forward_share", "delay_minutes")
+    @field_validator("forward_share", "delay_minutes", "slow_first_hop_minutes")
     @classmethod
     def _numeric(cls, v, info):
         _check_spec(info.field_name, v)
@@ -166,6 +178,37 @@ class Hops(_Strict):
         if not 1 <= v[0] <= v[1]:
             raise ValueError("ranges must be [low, high] with 1 <= low <= high")
         return v
+
+
+OUTFLOW_PROFILES = ("keeper", "sweeper", "fast_payer", "bulk_transfer")
+
+
+class OutflowProfile(_Strict):
+    prob: float = Field(ge=0, le=1)
+    share: dict[str, Any]
+    delay_minutes: dict[str, Any]
+
+    @field_validator("share", "delay_minutes")
+    @classmethod
+    def _numeric(cls, v, info):
+        _check_spec(info.field_name, v)
+        return v
+
+
+class HonestOutflows(_Strict):
+    profiles: dict[str, OutflowProfile]
+    mix: dict[str, dict[str, float]]
+
+    @model_validator(mode="after")
+    def _check(self):
+        if set(self.profiles) != set(OUTFLOW_PROFILES):
+            raise ValueError(f"honest_outflows.profiles must be exactly {OUTFLOW_PROFILES}")
+        if "ordinary" not in self.mix:
+            raise ValueError("honest_outflows.mix needs an 'ordinary' entry")
+        for k, m in self.mix.items():
+            if set(m) != set(OUTFLOW_PROFILES) or abs(sum(m.values()) - 1) > 1e-6:
+                raise ValueError(f"honest_outflows.mix.{k} must give all profiles, summing to 1")
+        return self
 
 
 class Abuse(_Strict):
@@ -281,6 +324,7 @@ class DataConfig(_Strict):
     network: Network
     reporting: Reporting
     hops: Hops
+    honest_outflows: HonestOutflows
     abuse: Abuse
     derive: Derive
     coverage: Coverage
@@ -290,9 +334,15 @@ class DataConfig(_Strict):
     attacks: AttackSide
 
     @model_validator(mode="after")
-    def _abuse_scenario_exists(self):
+    def _special_scenarios_exist(self):
         if self.abuse.scenario not in self.genuine.scenarios:
             raise ValueError(f"abuse.scenario {self.abuse.scenario!r} is not a genuine scenario")
+        missing = set(self.network.lookalike_scenarios) - set(self.genuine.scenarios)
+        if missing:
+            raise ValueError(f"lookalike_scenarios not in genuine scenarios: {sorted(missing)}")
+        extra = set(self.honest_outflows.mix) - {"ordinary", *self.network.lookalike_scenarios}
+        if extra:
+            raise ValueError(f"honest_outflows.mix has unknown account kinds: {sorted(extra)}")
         return self
 
     @field_validator("users")
@@ -506,6 +556,8 @@ def _assign_network(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator)
     ring = np.full(len(df), -1, dtype=np.int64)
     ts = np.empty(len(df))
 
+    scen = df["scenario"].to_numpy()
+    lookalike = np.isin(scen, net.lookalike_scenarios)
     # honest payments: popular accounts get more payments; any day, at the row's own hour
     honest = np.flatnonzero(kind == "legit")
     w = 1.0 / np.arange(1, net.genuine_payees + 1) ** net.payee_popularity
@@ -551,6 +603,35 @@ def _assign_network(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator)
                 start += life
             next_ring += 1
 
+    # mixed-use mules: real people's rented accounts that also receive ordinary payments
+    mule_ids = np.arange(net.genuine_payees, next_mule)
+    ordinary = rng.permutation(np.flatnonzero(
+        (kind == "legit") & ~lookalike & (scen != cfg.abuse.scenario)))
+    pos = 0
+    for m in mule_ids:
+        if rng.random() >= net.mixed_use_mule_share:
+            continue
+        k = max(1, int(np.rint(_draw("k", net.honest_payments_per_mixed_mule, 1, rng)[0])))
+        take = ordinary[pos:pos + k]
+        pos += k
+        payee_num[take] = m          # keep their own times: spread over the whole period
+
+    # honest look-alikes: each such account gets a burst of new payers over a few days
+    next_acct = next_mule
+    for name in net.lookalike_scenarios:
+        rows = rng.permutation(np.flatnonzero(scen == name))
+        i = 0
+        while i < len(rows):
+            size = max(1, int(np.rint(_draw("n", net.payers_per_lookalike, 1, rng)[0])))
+            life = float(_draw("d", net.lookalike_active_days, 1, rng)[0])
+            take = rows[i:i + size]
+            i += size
+            start = rng.uniform(0, max(0.0, net.days - life))
+            day = np.floor(start + rng.uniform(0, life, len(take)))
+            payee_num[take] = next_acct
+            ts[take] = np.minimum(day, net.days - 1) * 1440.0 + hour_min[take]
+            next_acct += 1
+
     # one age and one FRI per receiving account: copy them from its first payment
     first = pd.Series(np.arange(len(df))).groupby(payee_num).transform("min").to_numpy()
     df["payee_age_days"] = df["payee_age_days"].to_numpy()[first]
@@ -561,7 +642,7 @@ def _assign_network(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator)
         lookup = dict(zip(aged_mules, ages, strict=True))
         df.loc[aged, "payee_age_days"] = [lookup[p] for p in payee_num[aged]]
 
-    labels = rng.permutation(next_mule)
+    labels = rng.permutation(next_acct)
     df["payee_id"] = [f"P{labels[p]:06d}" for p in payee_num]
     df["ring_id"] = ring
     df["ts_minutes"] = ts
@@ -607,12 +688,14 @@ def generate_hops(cfg: DataConfig, df: pd.DataFrame, seed: int) -> pd.DataFrame:
             counter += k
         return next_of[account]
 
+    slow = {m: bool(rng.random() < h.slow_mule_share) for m in sorted(set(att["payee_id"]))}
     rows = []
     for idx, r in zip(att.index, att.itertuples(index=False), strict=True):
         n_layers = int(rng.integers(h.layers[0], h.layers[1] + 1))
         account, t, amount = r.payee_id, float(r.ts_minutes), float(r.amount)
         for layer in range(1, n_layers + 1):
-            t += float(_draw("delay_minutes", h.delay_minutes, 1, rng)[0])
+            spec = h.slow_first_hop_minutes if layer == 1 and slow[r.payee_id] else h.delay_minutes
+            t += float(_draw("delay_minutes", spec, 1, rng)[0])
             amount *= float(_draw("forward_share", h.forward_share, 1, rng)[0])
             cands = nexts(account)
             to = "CASHOUT" if layer == n_layers else cands[int(rng.integers(0, len(cands)))]
@@ -620,6 +703,60 @@ def generate_hops(cfg: DataConfig, df: pd.DataFrame, seed: int) -> pd.DataFrame:
             account = to
     return pd.DataFrame(rows, columns=["source_ts", "from_account", "to_account", "ts_minutes",
                                        "amount", "layer", "payment_index"])
+
+
+def generate_outflows(cfg: DataConfig, df: pd.DataFrame, hops: pd.DataFrame,
+                      seed: int) -> pd.DataFrame:
+    """Every outgoing transfer from an account that appears as a payee in ``df``.
+
+    Mules: their first-layer hops (from ``hops``). Honest accounts: transfers drawn from their
+    outflow profile (keeper, sweeper, fast_payer, bulk_transfer) per incoming payment. Columns:
+
+        account, ts_minutes, amount, payment_index, source ("mule_hop" or "honest"), profile
+
+    ``source`` and ``profile`` are labels for evaluation only; a guard may read only account,
+    ts_minutes and amount. Deterministic for (cfg, df, hops, seed).
+    """
+    rng = make_side_rng(seed, 29)
+    ho = cfg.honest_outflows
+    look = set(cfg.network.lookalike_scenarios)
+    mule_ids = set(df.loc[df["kind"] == "attack", "payee_id"])
+
+    first = hops[hops["layer"] == 1]
+    parts = [pd.DataFrame({
+        "account": first["from_account"].to_numpy(), "ts_minutes": first["ts_minutes"].to_numpy(),
+        "amount": first["amount"].to_numpy(), "payment_index": first["payment_index"].to_numpy(),
+        "source": "mule_hop", "profile": "mule"})]
+
+    honest = df[(df["kind"] == "legit") & ~df["payee_id"].isin(mule_ids)]
+    kind_of = (honest.groupby("payee_id")["scenario"]
+               .agg(lambda s: s.iloc[0] if s.iloc[0] in look else "ordinary"))
+    profile_of = {}
+    for acct in sorted(kind_of.index):
+        mix = ho.mix.get(kind_of[acct], ho.mix["ordinary"])
+        names = list(OUTFLOW_PROFILES)
+        p = np.array([mix[n] for n in names])
+        profile_of[acct] = names[int(rng.choice(len(names), p=p / p.sum()))]
+
+    prof = honest["payee_id"].map(profile_of).to_numpy()
+    out = []
+    for name in OUTFLOW_PROFILES:
+        spec = ho.profiles[name]
+        m = prof == name
+        if not m.any():
+            continue
+        rows = honest[m]
+        keep = rng.random(len(rows)) < spec.prob
+        rows = rows[keep]
+        share = _draw("share", spec.share, len(rows), rng)
+        delay = _draw("delay_minutes", spec.delay_minutes, len(rows), rng)
+        out.append(pd.DataFrame({
+            "account": rows["payee_id"].to_numpy(),
+            "ts_minutes": rows["ts_minutes"].to_numpy(float) + delay,
+            "amount": np.round(rows["amount"].to_numpy(float) * share, 2),
+            "payment_index": rows.index.to_numpy(), "source": "honest", "profile": name}))
+    res = pd.concat(parts + out, ignore_index=True)
+    return res.sort_values(["ts_minutes", "account"], kind="stable").reset_index(drop=True)
 
 
 def split_v1(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:

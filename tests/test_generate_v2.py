@@ -147,9 +147,13 @@ def test_receiving_account_facts_are_consistent(cfg):
     per = df.groupby("payee_id")
     assert (per["payee_age_days"].nunique() == 1).all()
     assert (per["fri"].nunique() == 1).all()
-    # mule accounts never also receive honest payments in the simulation
-    kinds = per["kind"].nunique()
-    assert (kinds == 1).all()
+
+
+def test_some_mules_also_receive_ordinary_payments(cfg):
+    df = generate_v2(cfg, 13)
+    mules = set(df.loc[df["kind"] == "attack", "payee_id"])
+    kinds = df[df["payee_id"].isin(mules)].groupby("payee_id")["kind"].nunique()
+    assert 0.1 < (kinds > 1).mean() < 0.5
 
 
 def test_some_mules_are_rented_old_accounts(cfg):
@@ -214,3 +218,31 @@ def test_label_columns_are_never_model_inputs():
     leaks = {"kind", "label", "attack_type", "attack_category", "scenario", "evasive",
              "reported", "report_delay_hours", "ring_id", "payee_id", "payer_id", "u"}
     assert not leaks & set(FEATURES_V2) and not leaks & set(FEATURES_LEGACY)
+
+
+def test_honest_lookalike_accounts_get_bursts_of_new_payers(cfg):
+    df = generate_v2(cfg, 19)
+    look = df[df["scenario"].isin(cfg.network.lookalike_scenarios)]
+    assert (look["kind"] == "legit").all() and look["new_payee"].all()
+    per = look.groupby("payee_id")
+    assert per["payer_id"].nunique().median() >= 5
+    span_days = per["ts_minutes"].agg(lambda s: s.max() - s.min()) / 1440
+    assert span_days.max() <= 8
+    # a real share of look-alike payers are on a call, like scam victims
+    assert look.loc[look["scenario"] == "marketplace_buyer", "on_call"].mean() > 0.3
+
+
+def test_honest_accounts_also_move_money_out_some_of_them_fast(cfg):
+    from sim.generate_v2 import generate_hops, generate_outflows
+    df = generate_v2(cfg, 20)
+    out = generate_outflows(cfg, df, generate_hops(cfg, df, 20), 20)
+    assert out.equals(generate_outflows(cfg, df, generate_hops(cfg, df, 20), 20))
+    assert set(out["source"]) == {"mule_hop", "honest"}
+    delay_h = (out["ts_minutes"].to_numpy()
+               - df.loc[out["payment_index"], "ts_minutes"].to_numpy()) / 60
+    honest_fast = (out["source"] == "honest").to_numpy() & (delay_h < 6)
+    assert honest_fast.sum() > 100          # fast honest outflows exist: the test is not easy
+    # some mules are patient (first hop after 6+ hours)
+    mule = (out["source"] == "mule_hop").to_numpy()
+    assert (delay_h[mule] > 6).mean() > 0.05
+    assert (out["amount"] > 0).all()

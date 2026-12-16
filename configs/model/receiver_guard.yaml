@@ -1,0 +1,62 @@
+# Layer 2 settings: the manipulation bit and the receiving-account guard (step 2).
+#
+# All numbers are ASSUMPTIONS for a research demo. Step 3 sweeps the important ones on
+# validation seeds; never tune them on test seeds.
+
+# ---------------------------------------------------------------- the manipulation bit
+# A payment gets bit = 1 when BOTH are true:
+#   1. a manipulation context is present (any of the signals listed below), and
+#   2. the risk model's score is at least `min_risk`.
+# The bit is all that leaves the payer's side: no call logs, app lists or screen data.
+manipulation_bit:
+  context:
+    on_call: true             # payer is on a call while paying
+    remote: true              # a remote-access / screen-sharing app is running
+    link: true                # payment was opened from a link
+    qr_to_new_payee: true     # QR scan that pays someone the payer has never paid
+    collect: true             # approving a collect request
+  min_risk: tier1             # "tier1" = the saved model's step-up threshold, or a number 0..1
+
+# ---------------------------------------------------------------- the receiving-account guard
+# Each receiving account keeps a score built from manipulation bits sent by DIFFERENT payers:
+#   weight of a flagged payment = min(1, amount / full_weight_amount)
+#   per payer, only their strongest recent flag counts
+#   each flag fades with a half-life of `half_life_hours`, and is forgotten after `lookback_hours`
+# The guard holds incoming money for `hold_hours` when, at the moment a payment arrives
+# (counting that payment), all three hold:
+#   score >= score_threshold
+#   distinct flagged payers >= min_flagged_payers
+#   flagged payers / all distinct payers in the lookback >= min_flagged_share
+# The share condition protects busy honest shops: a few flagged customers among hundreds of
+# ordinary ones never reach it. The amount weighting stops tiny "abuse" payments from counting.
+receiver_guard:
+  full_weight_amount: 2000    # rupees; a ₹200 flagged payment counts 0.1
+  half_life_hours: 24
+  lookback_hours: 168         # 7 days
+  score_threshold: 2.0
+  min_flagged_payers: 3
+  min_flagged_share: 0.30     # guard v2 grid (step 2b): with the gentle pause, 0.30 stops more
+                              # scam money AND pauses fewer honest accounts than 0.50
+  hold_hours: 48              # incoming money is held this long after the guard trips
+
+# ---------------------------------------------------------------- guard v2 (step 2b)
+# A real-world version: tripping the conditions above only puts the account on a quiet WATCH
+# list (the account holder notices nothing). While watched, an OUTGOING transfer is paused
+# when the account is passing money straight through:
+#   (outgoing in the last window_hours, incl. this one) / (incoming in that window)
+#       >= min_pass_through, and the transfer is at least min_amount.
+# With less than min_amount of recent income, spending is never treated as passing through.
+# Money can still come in. A paused transfer is released when the account holder passes a
+# quick identity check (video KYC). This mirrors a debit hold, like today's complaint-driven
+# freezes, but triggered before anyone complains.
+outflow_hold:
+  watch_hours: 72
+  window_hours: 48            # wide enough for patient mules that wait up to 2 days
+  min_pass_through: 0.7       # guard v2 grid (step 2b)
+  min_amount: 1000            # rupees; small everyday spending is never paused
+
+# Assumptions used only by the simulation to decide what happens after a pause.
+simulation_assumptions:
+  honest_release_minutes: 15  # an honest account holder passes the check and is delayed this long
+  rented_mule_kyc_pass: 0.5   # a rented real person's account passes the check this often
+                              # (fake / freshly opened mule accounts never pass)

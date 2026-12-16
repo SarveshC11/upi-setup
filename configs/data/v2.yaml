@@ -37,6 +37,7 @@ sizes:
 seeds:
   train: [1, 2, 3, 4, 5]      # model fitting
   validation: [11, 12]        # thresholds, calibration, model selection
+  guard_validation: [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]   # periods for tuning layer 2
   test: [101, 102, 103, 104, 105]   # final numbers only; never tuned on
 
 users:
@@ -56,6 +57,15 @@ network:
   # Some rings rent old, clean accounts to dodge "young account" checks.
   rented_aged_mule_share: 0.30
   aged_mule_payee_age_days: {loguniform: [365, 3000]}
+  # Some mules are real people's rented accounts that ALSO receive ordinary payments.
+  mixed_use_mule_share: 0.30
+  honest_payments_per_mixed_mule: {lognormal: [12, 0.6], clip: [2, 60]}
+  # Honest accounts that LOOK like mules: a small online seller, a donation drive, a landlord
+  # collecting deposits. Rows of these genuine scenarios are grouped so each such account gets
+  # a burst of new payers over a few days, many of them on a call or paying via QR / link.
+  lookalike_scenarios: [marketplace_buyer, donation, deposit_payer]
+  payers_per_lookalike: {lognormal: [10, 0.6], clip: [3, 60]}
+  lookalike_active_days: {loguniform: [1, 7]}
 
 # When (if ever) a scam victim reports to 1930 / the bank (step 1c). Used to simulate today's
 # complaint-driven freezes. Takeover victims notice missing money; manipulated victims are often
@@ -75,15 +85,47 @@ hops:
   delay_minutes: {loguniform: [2, 90]}      # wait before each hop
   layers: [1, 3]                            # number of hops before cash-out (uniform)
   next_accounts_per_mule: [1, 2]            # each mule forwards to 1..2 next-layer accounts
+  # Some mules are patient: they wait hours to days before the first hop, to look normal.
+  slow_mule_share: 0.20
+  slow_first_hop_minutes: {loguniform: [360, 2880]}   # 6 hours to 2 days
+
+# What HONEST receiving accounts do with money they receive (step 2b). Without this, "money
+# leaves fast" would be a scam-only signal and the test would be too easy. Each honest account
+# gets one profile; each incoming payment then leads, with probability `prob`, to one outgoing
+# transfer of `share` of it after `delay_minutes`.
+honest_outflows:
+  profiles:
+    keeper:        # spends slowly and partly: groceries, bills
+      prob: 0.5
+      share: {uniform: [0.05, 0.5]}
+      delay_minutes: {loguniform: [1440, 14400]}     # 1 to 10 days
+    sweeper:       # moves the day's takings to savings every evening (tricky: fast and large)
+      prob: 1.0
+      share: {uniform: [0.8, 1.0]}
+      delay_minutes: {loguniform: [120, 840]}        # 2 to 14 hours
+    fast_payer:    # pays a supplier soon after a sale (tricky: fast)
+      prob: 0.8
+      share: {uniform: [0.4, 0.9]}
+      delay_minutes: {loguniform: [30, 360]}         # 30 minutes to 6 hours
+    bulk_transfer: # donation drive passing everything to the charity after a few days
+      prob: 1.0
+      share: {uniform: [0.9, 1.0]}
+      delay_minutes: {loguniform: [2880, 10080]}     # 2 to 7 days
+  # which profile each kind of honest account gets (probabilities)
+  mix:
+    ordinary:          {keeper: 0.70, sweeper: 0.20, fast_payer: 0.10, bulk_transfer: 0.0}
+    marketplace_buyer: {keeper: 0.50, sweeper: 0.10, fast_payer: 0.40, bulk_transfer: 0.0}
+    donation:          {keeper: 0.30, sweeper: 0.0,  fast_payer: 0.10, bulk_transfer: 0.60}
+    deposit_payer:     {keeper: 0.80, sweeper: 0.10, fast_payer: 0.10, bulk_transfer: 0.0}
 
 # People trying to get an innocent busy shop frozen (step 1c): several payers send tiny amounts
 # to the same shop within a short window while on a call. The genuine scenario named here makes
 # these rows; the generator then aims each group at one popular honest account.
 abuse:
   scenario: abuse_freeze
-  payers_per_campaign: 8
-  window_minutes: 60
-  target_top_payees: 50                     # targets are picked among the 50 busiest shops
+  payers_per_campaign: 10
+  window_minutes: 360                       # spread over 6 hours, not one burst
+  target_top_payees: 200                    # any reasonably busy shop, not only the busiest
 
 derive:
   new_device_hours: 168       # device changed in the last 7 days -> new_device
@@ -139,7 +181,7 @@ genuine:
     started_from: {manual: 0.35, qr: 0.60, link: 0.05}
   scenarios:
     everyday:          # groceries, chai, recharge, friends (mostly shop QR codes)
-      weight: 0.79
+      weight: 0.7804
       features: {}
     known_big:         # rent, EMI, school fees to a payee used before
       weight: 0.04
@@ -194,13 +236,34 @@ genuine:
       weight: 0.0246
       features:
         hour: {normal: [1.5, 1.5]}
-    abuse_freeze:      # abusers paying tiny amounts to a busy shop while "on a call" (not fraud)
-      weight: 0.0004
+    abuse_freeze:      # troublemakers paying a shop while pretending to be "on a call" (not fraud)
+      weight: 0.0010
       features:
         on_call: 1.0
         remote: 0.30
         new_payee: 1.0
-        ratio: {loguniform: [0.02, 0.3]}
+        started_from: {manual: 0.5, qr: 0.4, link: 0.1}
+        ratio: {loguniform: [1, 8]}              # real money, up to a few thousand rupees
+    marketplace_buyer: # honest buyer paying a small online seller, often on a call with them
+      weight: 0.0040
+      features:
+        new_payee: 1.0
+        on_call: 0.50
+        started_from: {manual: 0.5, qr: 0.4, link: 0.1}
+        ratio: {lognormal: [3, 0.8], clip: [0.05, 500]}
+    donation:          # honest donation / event fee via a shared link
+      weight: 0.0030
+      features:
+        new_payee: 1.0
+        on_call: 0.05
+        started_from: {manual: 0.2, qr: 0.1, link: 0.7}
+        ratio: {lognormal: [1.5, 1.0], clip: [0.05, 500]}
+    deposit_payer:     # honest tenant paying a deposit to a new landlord, often on a call
+      weight: 0.0020
+      features:
+        new_payee: 1.0
+        on_call: 0.40
+        ratio: {loguniform: [10, 100]}
 
 attacks:
   defaults:

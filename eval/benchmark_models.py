@@ -210,7 +210,15 @@ def preset_frame(derive) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- winner
-def choose_winner(systems: pd.DataFrame, eligible: list[str]) -> dict:
+# Within TIE_TOLERANCE average precision of the best eligible system, models earlier in this
+# list win: scikit-learn needs no extra library in the service, so it is preferred in a tie.
+PREFERRED = ("histgb_monotonic", "lightgbm_monotonic", "xgboost_monotonic")
+TIE_TOLERANCE = 0.01
+
+
+def choose_winner(systems: pd.DataFrame, eligible: list[str],
+                  tolerance: float = TIE_TOLERANCE,
+                  preferred: tuple[str, ...] = PREFERRED) -> dict:
     """Pick the system to deploy from the validation results.
 
     `systems`: one row per (model + rules floor) system on the NORMAL scenario, indexed by
@@ -227,7 +235,15 @@ def choose_winner(systems: pd.DataFrame, eligible: list[str]) -> dict:
     ok = systems[(systems["monotonic_violation_rate"] == 0)
                  & systems["base_model"].isin(eligible)]
     if len(ok):
-        chosen, rule = ok["val_avg_precision"].idxmax(), "best never-lowers-risk system"
+        best = ok["val_avg_precision"].max()
+        tied = ok[ok["val_avg_precision"] >= best - tolerance]
+        rank = {m: i for i, m in enumerate(preferred)}
+        chosen = min(tied.index, key=lambda k: (rank.get(tied.loc[k, "base_model"], len(rank)),
+                                                -tied.loc[k, "val_avg_precision"]))
+        rule = "best never-lowers-risk system"
+        if chosen != ok["val_avg_precision"].idxmax():
+            rule += (f" (statistical tie within {tolerance} AP; preferred because it needs "
+                     "no extra library)")
     else:
         chosen = best_overall
         rule = "WARNING: no never-lowers-risk model in this run; picked best overall"

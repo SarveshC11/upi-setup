@@ -88,3 +88,18 @@ def test_winner_falls_back_with_a_warning_when_no_monotonic_model_ran():
     pick = choose_winner(systems, ["histgb"])
     assert pick["base_model"] == "histgb"
     assert pick["rule"].startswith("WARNING")
+
+
+def test_tie_goes_to_the_model_that_needs_no_extra_library():
+    from eval.benchmark_models import choose_winner
+    systems = _systems([
+        ("lightgbm_monotonic + floor 70", "lightgbm_monotonic", 70, 0.825, 0.0),
+        ("histgb_monotonic + floor 70", "histgb_monotonic", 70, 0.819, 0.0),
+        ("histgb + floor 70", "histgb", 70, 0.85, 0.2),
+    ])
+    pick = choose_winner(systems, ["lightgbm_monotonic", "histgb_monotonic", "histgb"])
+    assert pick["base_model"] == "histgb_monotonic" and "tie" in pick["rule"]
+    # outside the tolerance the more accurate model wins
+    systems.loc["histgb_monotonic + floor 70", "val_avg_precision"] = 0.80
+    pick = choose_winner(systems, ["lightgbm_monotonic", "histgb_monotonic", "histgb"])
+    assert pick["base_model"] == "lightgbm_monotonic"
