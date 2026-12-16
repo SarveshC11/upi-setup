@@ -1,0 +1,281 @@
+# Data generator v2: scenario-based synthetic UPI payments.
+#
+# Every number here is an ASSUMPTION chosen for a research demo, not a fact about real UPI
+# traffic. Change numbers here, never in code.
+#
+# How it works
+#   - Each row comes from one "scenario" (an everyday payment, a rent payment, a SIM-swap
+#     attack, ...). A scenario is a short story, so its signals move together: a stolen phone
+#     shows a far location AND a burst of payments AND failed PINs, not random coin flips.
+#   - Each scenario lists only what differs from its side's `defaults`.
+#   - Detectors are imperfect: `coverage` hides some true SIM / remote / call / root events.
+#   - Simple flags used by the rule engine (new_device, sim_change, velocity, far_location)
+#     are DERIVED from the raw numbers with the `derive` thresholds, so rules and model always
+#     see the same payment.
+#
+# Distribution forms understood by sim/generate_v2.py
+#   0.3                                 Bernoulli with this probability
+#   [p0, p1, p2, p3]                    categorical over 0..3 (used for fri)
+#   {home: .., mobile: .., public: ..}  categorical over names (network)
+#   {manual: .., qr: .., link: ..}      categorical over names (started_from)
+#   {lognormal: [center, sigma]}        exp(ln(center) + sigma * N(0,1))
+#   {loguniform: [low, high]}           exp(U(ln low, ln high))
+#   {uniform: [low, high]}
+#   {normal: [mean, sd]}                (hour is wrapped into 0..24)
+#   {poisson: lam}                      optional `add: k`
+#   {recent: p, range: [low, high], none: value}
+#                                       with prob p a loguniform value in range, else `none`
+#   Any numeric form also accepts `clip: [low, high]`.
+
+version: 2
+
+sizes:
+  genuine_rows: 60000         # genuine payments per seed
+  attack_share: 0.015         # share of rows that are attacks (still far above real fraud rates)
+  n_users: 2000               # pool of user medians
+
+seeds:
+  train: [1, 2, 3, 4, 5]      # model fitting
+  validation: [11, 12]        # thresholds, calibration, model selection
+  test: [101, 102, 103, 104, 105]   # final numbers only; never tuned on
+
+users:
+  median: {lognormal: [400, 0.8], clip: [60, 5000]}   # user's typical payment (rupees)
+
+max_amount: 200000            # payments above this are clipped (rupees)
+
+# Who pays whom, and when (step 1b). Every payment gets a payer, a receiving account and a time.
+network:
+  days: 14                    # simulated period; timestamps are minutes from its start
+  genuine_payees: 15000       # pool of honest receiving accounts (shops, landlords, friends)
+  payee_popularity: 0.7       # Zipf exponent: a few honest accounts (busy shops) get many payments
+  # Scam rings send many victims to the same mule account, then switch to a fresh one.
+  victims_per_mule: {lognormal: [6, 0.6], clip: [1, 40]}
+  mule_active_days: {loguniform: [0.5, 5]}
+  mules_per_ring: [1, 3]      # a ring burns through 1..3 mule accounts (uniform)
+  # Some rings rent old, clean accounts to dodge "young account" checks.
+  rented_aged_mule_share: 0.30
+  aged_mule_payee_age_days: {loguniform: [365, 3000]}
+
+derive:
+  new_device_hours: 168       # device changed in the last 7 days -> new_device
+  sim_change_hours: 72        # SIM changed in the last 3 days  -> sim_change
+  velocity_txns: 4            # >= this many payments in the last hour -> velocity
+  far_location_km: 100        # farther than this from usual place -> far_location
+  no_event_hours: 720         # value meaning "no change seen in the last 30 days"
+
+coverage:                     # P(a true event is visible to the payment system)
+  sim_change: 0.90
+  remote: 0.85
+  on_call: 0.80
+  rooted: 0.90
+
+label_noise:                  # applied only to the training label column `label`
+  attack_unreported: 0.03     # attacks the victim never reported (labelled genuine)
+  genuine_disputed: 0.0005    # genuine payments wrongly reported as fraud
+
+evasive:
+  share_in_normal_data: 0.10  # some attackers are careful even in "normal" data
+  # Overrides applied to an evasive attack. Signals in an attack's `immutable` list keep
+  # the attack's own value because the attack cannot work without them.
+  overrides:
+    ratio: {lognormal: [2.0, 0.4], clip: [1.0, 500]}
+    txns_last_hour: {poisson: 0.4}
+    network: {home: 0.5, mobile: 0.5, public: 0.0}
+    fri: [1.0, 0.0, 0.0, 0.0]
+    hour: {normal: [14, 4]}
+    failed_pin_24h: {poisson: 0.1}
+    payee_age_days: {loguniform: [60, 2000]}
+    distance_km: {loguniform: [0.1, 40]}
+    on_call: 0.05
+
+genuine:
+  defaults:
+    ratio: {lognormal: [1.0, 0.6], clip: [0.05, 500]}
+    new_payee: 0.08
+    network: {home: 0.45, mobile: 0.50, public: 0.05}
+    hour: {normal: [14, 4]}
+    hours_since_sim_change: {recent: 0.004, range: [1, 720], none: 720}
+    hours_since_device_change: {recent: 0.01, range: [1, 720], none: 720}
+    txns_last_hour: {poisson: 0.3}
+    payee_age_days: {loguniform: [30, 3000]}
+    account_age_days: {loguniform: [60, 3000]}
+    is_collect: 0.05
+    on_call: 0.04
+    remote: 0.003
+    rooted: 0.01
+    failed_pin_24h: {poisson: 0.05}
+    distance_km: {loguniform: [0.1, 30]}
+    fri: [0.975, 0.020, 0.004, 0.001]
+    # how the payment was started: picked a contact / typed a UPI ID, scanned a QR, tapped a link
+    started_from: {manual: 0.35, qr: 0.60, link: 0.05}
+  scenarios:
+    everyday:          # groceries, chai, recharge, friends (mostly shop QR codes)
+      weight: 0.79
+      features: {}
+    known_big:         # rent, EMI, school fees to a payee used before
+      weight: 0.04
+      features:
+        ratio: {loguniform: [5, 150]}
+        started_from: {manual: 0.90, qr: 0.05, link: 0.05}
+        new_payee: 0.05
+        hour: {normal: [11, 3]}
+    new_big:           # hard case: deposit, hospital, wedding vendor to a NEW payee
+      weight: 0.015
+      features:
+        ratio: {loguniform: [10, 300]}
+        new_payee: 0.90
+        on_call: 0.25
+        payee_age_days: {loguniform: [5, 3000]}
+    new_phone:         # hard case: the user bought a new phone or replaced the SIM
+      weight: 0.02
+      features:
+        hours_since_device_change: {recent: 1.0, range: [1, 168], none: 720}
+        hours_since_sim_change: {recent: 0.3, range: [2, 168], none: 720}
+    travel:            # hard case: trip, new city, hotels and cabs
+      weight: 0.03
+      features:
+        distance_km: {loguniform: [100, 2500]}
+        network: {home: 0.05, mobile: 0.60, public: 0.35}
+        new_payee: 0.50
+        ratio: {lognormal: [1.5, 0.8], clip: [0.05, 500]}
+    bursty:            # shopping trip, splitting a bill
+      weight: 0.03
+      features:
+        txns_last_hour: {poisson: 5}
+    merchant_collect:  # approving a known merchant's collect request (P2P collect ended Oct 2025)
+      weight: 0.03
+      features:
+        is_collect: 1.0
+        new_payee: 0.20
+        started_from: {manual: 1.0, qr: 0.0, link: 0.0}
+    bill_link:         # hard case: a genuine payment link for a bill, fee or online order
+      weight: 0.01
+      features:
+        started_from: {manual: 0.0, qr: 0.0, link: 1.0}
+        new_payee: 0.30
+        ratio: {lognormal: [2.0, 0.8], clip: [0.05, 500]}
+    on_call_family:    # hard case: paying while on a call, sometimes with a support app
+      weight: 0.01
+      features:
+        on_call: 1.0
+        remote: 0.15
+        new_payee: 0.30
+        ratio: {lognormal: [2.0, 0.8], clip: [0.05, 500]}
+    night_owl:         # late-night genuine payments
+      weight: 0.025
+      features:
+        hour: {normal: [1.5, 1.5]}
+
+attacks:
+  defaults:
+    ratio: {lognormal: [10, 0.9], clip: [1.2, 500]}
+    new_payee: 0.90
+    network: {home: 0.45, mobile: 0.50, public: 0.05}
+    hour: {uniform: [0, 24]}
+    hours_since_sim_change: {recent: 0.004, range: [1, 720], none: 720}
+    hours_since_device_change: {recent: 0.01, range: [1, 720], none: 720}
+    txns_last_hour: {poisson: 0.5}
+    payee_age_days: {loguniform: [1, 60]}       # money usually goes to young mule accounts
+    account_age_days: {loguniform: [60, 3000]}  # victims are ordinary users
+    is_collect: 0.03
+    on_call: 0.05
+    remote: 0.01
+    rooted: 0.02
+    failed_pin_24h: {poisson: 0.2}
+    distance_km: {loguniform: [0.1, 30]}
+    fri: [0.45, 0.20, 0.20, 0.15]
+    started_from: {manual: 0.85, qr: 0.05, link: 0.10}
+  # Mix follows RBI's observation that account takeover is now rare and most fraud is
+  # authorised push payment (victims tricked into paying): takeover 18%, manipulation 82%.
+  types:
+    simswap:
+      weight: 0.06
+      category: takeover
+      immutable: [hours_since_sim_change]
+      features:
+        hours_since_sim_change: {recent: 0.95, range: [0.5, 48], none: 720}
+        hours_since_device_change: {recent: 0.95, range: [0.2, 48], none: 720}
+        network: {home: 0.10, mobile: 0.60, public: 0.30}
+        ratio: {lognormal: [25, 0.8], clip: [1.2, 500]}
+        txns_last_hour: {poisson: 3}
+        failed_pin_24h: {poisson: 1.5}
+        distance_km: {loguniform: [5, 1500]}
+        hour: {normal: [2, 3]}
+    screenshare:
+      weight: 0.14
+      category: manipulation
+      immutable: [remote]
+      features:
+        remote: 0.90
+        on_call: 0.85
+        network: {home: 0.50, mobile: 0.50, public: 0.0}
+        ratio: {lognormal: [15, 0.9], clip: [1.2, 500]}
+        hour: {normal: [13, 4]}
+    collect:           # fake merchant collect request (P2P collect ended Oct 2025)
+      weight: 0.08
+      category: manipulation
+      immutable: [is_collect]
+      features:
+        is_collect: 0.95
+        on_call: 0.50
+        new_payee: 0.95
+        ratio: {lognormal: [6, 0.7], clip: [1.2, 500]}
+        fri: [0.40, 0.25, 0.20, 0.15]
+        hour: {normal: [15, 4]}
+    replay:            # stolen credentials replayed from another device or an emulator
+      weight: 0.06
+      category: takeover
+      immutable: [hours_since_device_change]
+      features:
+        hours_since_device_change: {recent: 0.80, range: [0.05, 24], none: 720}
+        rooted: 0.60
+        network: {home: 0.20, mobile: 0.30, public: 0.50}
+        txns_last_hour: {poisson: 4}
+        failed_pin_24h: {poisson: 2}
+        ratio: {lognormal: [8, 0.7], clip: [1.2, 500]}
+        new_payee: 0.70
+        fri: [0.90, 0.05, 0.03, 0.02]
+        distance_km: {loguniform: [50, 2000]}
+    stolen:            # thief has the unlocked phone itself
+      weight: 0.06
+      category: takeover
+      immutable: [distance_km]
+      features:
+        distance_km: {loguniform: [20, 1500]}
+        txns_last_hour: {poisson: 4}
+        failed_pin_24h: {poisson: 2.5}
+        hour: {normal: [1, 3]}
+        ratio: {lognormal: [20, 1.0], clip: [1.2, 500]}
+        network: {home: 0.10, mobile: 0.70, public: 0.20}
+    qr_scam:           # "scan this QR to RECEIVE money" (e.g. a fake OLX buyer); scanning pays
+      weight: 0.20
+      category: manipulation
+      immutable: [started_from]
+      features:
+        started_from: {manual: 0.0, qr: 1.0, link: 0.0}
+        new_payee: 0.95
+        on_call: 0.60
+        ratio: {lognormal: [8, 0.8], clip: [1.2, 500]}
+        hour: {normal: [15, 4]}
+    fake_care:         # victim calls a fake helpline found online; "pay a fee to get your refund"
+      weight: 0.20
+      category: manipulation
+      immutable: [on_call]
+      features:
+        on_call: 0.90
+        remote: 0.35
+        new_payee: 0.90
+        started_from: {manual: 0.70, qr: 0.0, link: 0.30}
+        ratio: {lognormal: [6, 0.9], clip: [1.2, 500]}
+        hour: {normal: [13, 4]}
+    phishing_link:     # fake KYC / electricity-cut / parcel SMS with a payment link
+      weight: 0.20
+      category: manipulation
+      immutable: [started_from]
+      features:
+        started_from: {manual: 0.0, qr: 0.0, link: 1.0}
+        new_payee: 0.85
+        on_call: 0.10
+        ratio: {lognormal: [5, 0.8], clip: [1.2, 500]}
+        hour: {normal: [19, 4]}

@@ -88,6 +88,30 @@ Outputs in the `--out` folder: `report.md` (start here), `summary.csv`,
 - Model features gain `started_qr` and `started_link`; the saved model's
   `feature_schema_version` is now 3, so retrain any saved model file.
 
+## Step 1b changes (who pays whom, and when)
+
+Every row now has `payer_id`, `payee_id` (receiving account), `ring_id` (attacks only, else
+-1) and `ts_minutes` (minutes from the start of a simulated `network.days`-day period; its time
+of day always matches the `hour` signal). Settings live under `network:` in
+`configs/data/v2.yaml`.
+
+- **Honest payments** go to a pool of receiving accounts with Zipf popularity, so some busy
+  shops receive many payments a day. This matters later: a counter on receiving accounts must
+  not freeze a busy chai stall just because some of its customers paid while on a call.
+- **Scam rings**: the victims of each attack type are split into mule accounts (median about 6
+  victims each). Each mule is active for 0.5 to 5 days, and a ring burns through 1 to 3 mules
+  one after another.
+- **One age and one FRI per receiving account**, copied from its first payment, instead of a
+  fresh random value per row.
+- **Rented old accounts**: 30% of mules get an age of 1 to 8 years. This removes the "young
+  receiving account" clue for those rings and is the blind spot that the receiving-account
+  counter (later steps) is meant to cover.
+- IDs are shuffled, so a `payee_id` says nothing about whether the account is a mule. Code
+  must never use `ring_id` or `kind` for decisions; they are labels for evaluation only.
+
+Simplifications to remember: `new_payee` is still drawn per payment rather than from each
+payer's own history, and mules only receive scam money (no mixed use).
+
 ## Train and save the chosen model
 
 ```bash

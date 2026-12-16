@@ -14,3 +14,7 @@ results/*
 !results/latency.json
 frontend/node_modules/
 frontend/dist/
+
+# model v2 data config and benchmark results
+!configs/data/
+!results/benchmark_v2/

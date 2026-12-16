@@ -116,3 +116,50 @@ def test_attack_categories_follow_config(cfg):
     assert takeover == {"simswap", "stolen", "replay"}
     # RBI: most fraud is now manipulation (authorised push payment), not takeover
     assert (att["attack_category"] == "manipulation").mean() > 0.7
+
+
+def test_every_payment_has_payer_payee_and_time(cfg):
+    df = generate_v2(cfg, 11)
+    assert df["payee_id"].str.match(r"^P\d{6}$").all()
+    assert (df["payer_id"] >= 0).all()
+    days = cfg.network.days
+    assert df["ts_minutes"].between(0, days * 1440).all()
+    # the timestamp's time of day matches the hour signal
+    assert np.allclose((df["ts_minutes"] % 1440) / 60, df["hour"])
+
+
+def test_mules_are_shared_by_several_victims_within_their_lifetime(cfg):
+    df = generate_v2(cfg, 12)
+    att = df[df["kind"] == "attack"]
+    victims = att.groupby("payee_id")["payer_id"].nunique()
+    assert victims.median() >= 3
+    assert (att["ring_id"] >= 0).all()
+    assert (df.loc[df["kind"] == "legit", "ring_id"] == -1).all()
+    # one mule account only ever serves one scam type and one ring
+    assert (att.groupby("payee_id")["attack_type"].nunique() == 1).all()
+    assert (att.groupby("payee_id")["ring_id"].nunique() == 1).all()
+    span_days = att.groupby("payee_id")["ts_minutes"].agg(lambda s: s.max() - s.min()) / 1440
+    assert span_days.max() <= 6          # active a few days at most (config max 5, +1 rounding)
+
+
+def test_receiving_account_facts_are_consistent(cfg):
+    df = generate_v2(cfg, 13)
+    per = df.groupby("payee_id")
+    assert (per["payee_age_days"].nunique() == 1).all()
+    assert (per["fri"].nunique() == 1).all()
+    # mule accounts never also receive honest payments in the simulation
+    kinds = per["kind"].nunique()
+    assert (kinds == 1).all()
+
+
+def test_some_mules_are_rented_old_accounts(cfg):
+    df = generate_v2(cfg, 14)
+    mule_age = df[df["kind"] == "attack"].groupby("payee_id")["payee_age_days"].first()
+    assert 0.15 < (mule_age > 365).mean() < 0.6
+
+
+def test_busy_honest_shops_exist_but_are_not_absurd(cfg):
+    df = generate_v2(cfg, 15)
+    per_shop = df[df["kind"] == "legit"].groupby("payee_id").size()
+    assert per_shop.max() > 50
+    assert per_shop.max() < 0.05 * len(df)

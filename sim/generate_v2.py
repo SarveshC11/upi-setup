@@ -9,7 +9,8 @@ incident. All numbers come from configs/data/v2.yaml.
     df = generate_v2(cfg, seed=101, evasive=True) # every attack uses the evasive overrides
 
 The frame keeps every column of the v1 A3 format (so policy.engine.score_frame works on it
-unchanged) and adds the v2 columns listed in V2_COLUMNS.
+unchanged) and adds the v2 columns listed in V2_COLUMNS, plus who paid whom and when
+(NETWORK_COLUMNS: payer_id, payee_id, ring_id for attacks, ts_minutes).
 
 Determinism: the same config and seed give the same frame. Separate salted RNG streams are
 used for evasive choices, label noise and the outcome draw `u`, so changing one of those does
@@ -38,6 +39,7 @@ ATTACK_TYPES = (
 )
 ATTACK_CATEGORIES = ("takeover", "manipulation")
 
+NETWORK_COLUMNS = ["payer_id", "payee_id", "ring_id", "ts_minutes"]
 V1_COLUMNS = [
     "kind", "attack_type", "median", "ratio", "amount", "new_device", "network", "new_payee",
     "velocity", "sim_change", "remote", "far_location", "fri", "u",
@@ -48,7 +50,7 @@ V2_COLUMNS = [
     "failed_pin_24h", "distance_km", "started_from",
 ]
 META_COLUMNS = ["attack_category", "scenario", "evasive", "label"]
-ALL_COLUMNS = V1_COLUMNS + V2_COLUMNS + META_COLUMNS
+ALL_COLUMNS = NETWORK_COLUMNS + V1_COLUMNS + V2_COLUMNS + META_COLUMNS
 
 # Raw features a scenario may describe. `remote`, `on_call` and `rooted` are the TRUE events;
 # the generator then hides some of them according to `coverage`.
@@ -101,6 +103,30 @@ class Coverage(_Strict):
     remote: float = Field(ge=0, le=1)
     on_call: float = Field(ge=0, le=1)
     rooted: float = Field(ge=0, le=1)
+
+
+class Network(_Strict):
+    days: int = Field(gt=0)
+    genuine_payees: int = Field(gt=0)
+    payee_popularity: float = Field(gt=0)
+    victims_per_mule: dict[str, Any]
+    mule_active_days: dict[str, Any]
+    mules_per_ring: tuple[int, int]
+    rented_aged_mule_share: float = Field(ge=0, le=1)
+    aged_mule_payee_age_days: dict[str, Any]
+
+    @field_validator("victims_per_mule", "mule_active_days", "aged_mule_payee_age_days")
+    @classmethod
+    def _numeric(cls, v, info):
+        _check_spec(info.field_name, v)
+        return v
+
+    @field_validator("mules_per_ring")
+    @classmethod
+    def _range(cls, v):
+        if not 1 <= v[0] <= v[1]:
+            raise ValueError("mules_per_ring must be [low, high] with 1 <= low <= high")
+        return v
 
 
 class LabelNoise(_Strict):
@@ -206,6 +232,7 @@ class DataConfig(_Strict):
     seeds: Seeds
     users: dict[str, Any]
     max_amount: float = Field(gt=0)
+    network: Network
     derive: Derive
     coverage: Coverage
     label_noise: LabelNoise
@@ -302,12 +329,17 @@ def derive_flags(df: pd.DataFrame, d: Derive) -> pd.DataFrame:
 
 def _block_frame(cfg: DataConfig, raw: dict, median: np.ndarray, kind: str,
                  attack_type: str | None, scenario: str, evasive: np.ndarray,
-                 obs_rng: np.random.Generator, category: str | None = None) -> pd.DataFrame:
+                 obs_rng: np.random.Generator, category: str | None = None,
+                 payer: np.ndarray | None = None) -> pd.DataFrame:
     n = len(median)
     amount = np.clip(np.rint(median * raw["ratio"]), 1, cfg.max_amount).astype(int)
     cov = cfg.coverage
     sim_seen = obs_rng.random(n) < cov.sim_change
     df = pd.DataFrame({
+        "payer_id": payer if payer is not None else -1,
+        "payee_id": "",
+        "ring_id": -1,
+        "ts_minutes": 0.0,
         "kind": kind,
         "attack_type": attack_type,
         "median": median.astype(int),
@@ -366,9 +398,9 @@ def generate_v2(cfg: DataConfig, seed: int, evasive: bool = False,
             continue
         feats = {**g.defaults, **g.scenarios[name].features}
         raw = _sample_block(feats, n, rng)
-        med = medians[rng.integers(0, len(medians), n)]
-        frames.append(_block_frame(cfg, raw, med, "legit", None, name,
-                                   np.zeros(n, bool), obs_rng))
+        payer = rng.integers(0, len(medians), n)
+        frames.append(_block_frame(cfg, raw, medians[payer], "legit", None, name,
+                                   np.zeros(n, bool), obs_rng, payer=payer))
 
     a = cfg.attacks
     ev_share = 1.0 if evasive else cfg.evasive.share_in_normal_data
@@ -385,11 +417,12 @@ def generate_v2(cfg: DataConfig, seed: int, evasive: bool = False,
             ev_raw = _sample_block(ev_feats, n, ev_rng)
             for k in raw:
                 raw[k] = np.where(is_ev, ev_raw[k], raw[k])
-        med = medians[rng.integers(0, len(medians), n)]
-        frames.append(_block_frame(cfg, raw, med, "attack", name, name, is_ev, obs_rng,
-                                   category=spec.category))
+        payer = rng.integers(0, len(medians), n)
+        frames.append(_block_frame(cfg, raw, medians[payer], "attack", name, name, is_ev,
+                                   obs_rng, category=spec.category, payer=payer))
 
     df = pd.concat(frames, ignore_index=True)
+    _assign_network(cfg, df, make_side_rng(seed, 26))
     ln = cfg.label_noise
     flip = np.where(df["kind"].to_numpy() == "attack", ln.attack_unreported, ln.genuine_disputed)
     flipped = noise_rng.random(len(df)) < flip
@@ -398,6 +431,70 @@ def generate_v2(cfg: DataConfig, seed: int, evasive: bool = False,
     # Shuffle so row order carries no information; the permutation is seeded too.
     order = make_side_rng(seed, 25).permutation(len(df))
     return df.iloc[order].reset_index(drop=True)[ALL_COLUMNS]
+
+
+def _assign_network(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator) -> None:
+    """Give every row a receiving account and a timestamp, in place.
+
+    Honest rows pay accounts from a Zipf-popular pool. Attack rows of each type are split into
+    mule accounts (several victims each), mules into rings, and each mule is active for a few
+    days. Receiving-account facts (payee age, FRI) are made consistent per account, and a share
+    of mules are rented old accounts. IDs are shuffled so they reveal nothing about the label.
+    """
+    net = cfg.network
+    kind = df["kind"].to_numpy()
+    hour_min = df["hour"].to_numpy(float) * 60.0
+    payee_num = np.empty(len(df), dtype=np.int64)
+    ring = np.full(len(df), -1, dtype=np.int64)
+    ts = np.empty(len(df))
+
+    # honest payments: popular accounts get more payments; any day, at the row's own hour
+    honest = np.flatnonzero(kind == "legit")
+    w = 1.0 / np.arange(1, net.genuine_payees + 1) ** net.payee_popularity
+    payee_num[honest] = rng.choice(net.genuine_payees, size=len(honest), p=w / w.sum())
+    ts[honest] = rng.integers(0, net.days, len(honest)) * 1440.0 + hour_min[honest]
+
+    # attacks: victims -> mules -> rings, per attack type
+    next_mule, next_ring = net.genuine_payees, 0
+    aged_mules: list[int] = []
+    for t in ATTACK_TYPES:
+        rows = np.flatnonzero((kind == "attack") & (df["attack_type"].to_numpy() == t))
+        rows = rng.permutation(rows)
+        i = 0
+        while i < len(rows):
+            n_mules = int(rng.integers(net.mules_per_ring[0], net.mules_per_ring[1] + 1))
+            start = rng.uniform(0, net.days)
+            for _ in range(n_mules):
+                if i >= len(rows):
+                    break
+                size = max(1, int(np.rint(_draw("v", net.victims_per_mule, 1, rng)[0])))
+                life = float(_draw("l", net.mule_active_days, 1, rng)[0])
+                take = rows[i:i + size]
+                i += size
+                payee_num[take] = next_mule
+                ring[take] = next_ring
+                day = np.floor(start + rng.uniform(0, life, len(take)))
+                ts[take] = np.minimum(day, net.days - 1) * 1440.0 + hour_min[take]
+                if rng.random() < net.rented_aged_mule_share:
+                    aged_mules.append(next_mule)
+                next_mule += 1
+                start += life
+            next_ring += 1
+
+    # one age and one FRI per receiving account: copy them from its first payment
+    first = pd.Series(np.arange(len(df))).groupby(payee_num).transform("min").to_numpy()
+    df["payee_age_days"] = df["payee_age_days"].to_numpy()[first]
+    df["fri"] = df["fri"].to_numpy()[first]
+    if aged_mules:
+        aged = np.isin(payee_num, aged_mules)
+        ages = _draw("a", net.aged_mule_payee_age_days, len(aged_mules), rng)
+        lookup = dict(zip(aged_mules, ages, strict=True))
+        df.loc[aged, "payee_age_days"] = [lookup[p] for p in payee_num[aged]]
+
+    labels = rng.permutation(next_mule)
+    df["payee_id"] = [f"P{labels[p]:06d}" for p in payee_num]
+    df["ring_id"] = ring
+    df["ts_minutes"] = ts
 
 
 def split_v1(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:

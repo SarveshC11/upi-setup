@@ -1,0 +1,49 @@
+{
+  "command": "python -m eval.benchmark_models",
+  "data_config": "/home/claude/repo/configs/data/v2.yaml",
+  "data_config_sha256": "2c3e461e02efcd46",
+  "git_commit": "28e60db",
+  "python": "3.13.18",
+  "libraries": {
+    "numpy": "2.5.3",
+    "pandas": "2.3.3",
+    "sklearn": "1.9.1",
+    "lightgbm": "4.7.0",
+    "xgboost": "3.4.1"
+  },
+  "train_seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "validation_seeds": [
+    11,
+    12
+  ],
+  "test_seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "rows": {
+    "train": 304570,
+    "validation": 121828,
+    "test": 304570
+  },
+  "attack_share_test": 0.01500476081032275,
+  "winner": "histgb_monotonic",
+  "winner_floor_from": 70,
+  "winner_rule": "best never-lowers-risk system",
+  "winner_gap_to_best_overall": 0.0241497960540189,
+  "best_overall_on_validation": "histgb + rules floor from 70",
+  "best_monotonic_on_validation": "histgb_monotonic + rules floor from 70",
+  "calibration": {
+    "brier_raw": 0.0036509760928493265,
+    "brier_calibrated": 0.003639364477747766
+  },
+  "seconds": 1039.1
+}
