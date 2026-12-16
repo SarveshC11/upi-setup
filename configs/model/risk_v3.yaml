@@ -1,0 +1,30 @@
+# Settings for training and saving the risk model (model v3 = HistGB monotonic on data v2).
+#
+# All values are ASSUMPTIONS for a research demo. They decide how much friction honest users
+# get, so treat them as policy choices, not facts.
+
+model_version: upi-risk-v3
+candidate: histgb_monotonic        # name from baselines/models_v2.py; chosen by the benchmark
+data_config: configs/data/v2.yaml
+
+# Tiers are set from the HONEST payments in the validation seeds: each number is the share
+# of honest payments allowed to reach that tier or higher.
+#   tier 1 (step-up: biometric/OTP)  -> top 5% riskiest honest payments
+#   tier 2 (hold and confirm)        -> top 1%
+#   tier 3 (block and call back)     -> top 0.2%
+tier_budgets:
+  "1": 0.05
+  "2": 0.01
+  "3": 0.002
+
+# The rule engine always runs too. When its own score is at least this many points
+# (its "block" tier in configs/default.yaml), the decision is at least the rules' tier.
+rules_floor_from: 70
+
+# Inputs outside the range seen in training are "unfamiliar". The service will then trust
+# the rules more. A feature is unfamiliar when it is below the low or above the high
+# percentile of the training rows.
+input_range_percentiles: [0.1, 99.9]
+
+# The decision service falls back to the rules if one model call takes longer than this.
+latency_budget_ms: 50

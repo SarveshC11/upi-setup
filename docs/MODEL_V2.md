@@ -37,6 +37,9 @@ Data v2 changes that:
 | `eval/benchmark_models.py` | Runs the benchmark and writes `results/benchmark_v2/` |
 | `tests/test_generate_v2.py`, `tests/test_models_v2.py` | Determinism, derived flags, attack signatures, evasive mode, monotonicity |
 | `pyproject.toml` | New optional extra `bench` (LightGBM, XGBoost) |
+| `configs/model/risk_v3.yaml` | Which model to save, tier budgets, rules floor, latency budget |
+| `baselines/train_risk_model.py` | Trains the chosen model and saves `models/upi-risk-v3.joblib` + `.json` |
+| `tests/test_train_risk_model.py` | Saved file contents, tier budgets, config validation |
 
 ## Run it
 
@@ -66,6 +69,26 @@ python -c "from sim.generate_v2 import load_data_config, generate_v2; generate_v
 Outputs in the `--out` folder: `report.md` (start here), `summary.csv`,
 `per_type_recall_at_5pct.csv`, `leave_one_type_out.csv`, `hybrid_floor.csv`, `presets.csv`,
 `calibration_winner.csv`, `run_info.json` (seeds, versions, git commit, config hash).
+
+## Train and save the chosen model
+
+```bash
+python -m baselines.train_risk_model          # about 10 seconds
+```
+
+This trains `histgb_monotonic` on the train seeds and writes two files:
+
+- `models/upi-risk-v3.joblib`: the model plus everything the app needs (tier thresholds,
+  rules-floor setting, latency budget, the input ranges seen in training).
+- `models/upi-risk-v3.json`: the same information without the model, readable by people.
+
+Settings live in `configs/model/risk_v3.yaml`. Tier thresholds are set on the validation
+seeds so that at most 5% of honest payments get any check, 1% reach "hold" and 0.2% reach
+"block". Change those budgets there, then retrain.
+
+The model file only works with the exact scikit-learn version it was saved with, so train
+it on the machine (or in the Docker build) that will serve it rather than copying it around.
+Joblib files run code when loaded: only load model files you made yourself.
 
 ## How the benchmark is judged
 
