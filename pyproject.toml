@@ -28,6 +28,10 @@ ml = [
     "scikit-learn>=1.4,<2",
     "cma>=3.3,<5",
 ]
+bench = [
+    "lightgbm>=4,<5",
+    "xgboost>=2,<4",
+]
 
 [tool.setuptools.packages.find]
 include = ["common*", "sim*", "policy*", "baselines*", "eval*", "service*", "tools*"]

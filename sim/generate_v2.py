@@ -1,0 +1,391 @@
+"""Scenario-based synthetic payment generator (data v2).
+
+Each row is drawn from one scenario (a genuine story such as "rent to a known payee" or an
+attack story such as "SIM swap"), so signals are correlated the way they would be in a real
+incident. All numbers come from configs/data/v2.yaml.
+
+    cfg = load_data_config()                      # configs/data/v2.yaml
+    df = generate_v2(cfg, seed=1)                 # one frame, genuine + attack rows
+    df = generate_v2(cfg, seed=101, evasive=True) # every attack uses the evasive overrides
+
+The frame keeps every column of the v1 A3 format (so policy.engine.score_frame works on it
+unchanged) and adds the v2 columns listed in V2_COLUMNS.
+
+Determinism: the same config and seed give the same frame. Separate salted RNG streams are
+used for evasive choices, label noise and the outcome draw `u`, so changing one of those does
+not shift the main stream.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from sim.rng import make_rng, make_side_rng
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_CONFIG = ROOT / "configs" / "data" / "v2.yaml"
+
+NETWORKS = ("home", "mobile", "public")
+ATTACK_TYPES = ("simswap", "screenshare", "collect", "replay", "stolen")
+
+V1_COLUMNS = [
+    "kind", "attack_type", "median", "ratio", "amount", "new_device", "network", "new_payee",
+    "velocity", "sim_change", "remote", "far_location", "fri", "u",
+]
+V2_COLUMNS = [
+    "hour", "hours_since_sim_change", "hours_since_device_change", "txns_last_hour",
+    "payee_age_days", "account_age_days", "is_collect", "on_call", "rooted",
+    "failed_pin_24h", "distance_km",
+]
+META_COLUMNS = ["scenario", "evasive", "label"]
+ALL_COLUMNS = V1_COLUMNS + V2_COLUMNS + META_COLUMNS
+
+# Raw features a scenario may describe. `remote`, `on_call` and `rooted` are the TRUE events;
+# the generator then hides some of them according to `coverage`.
+FEATURE_KEYS = {
+    "ratio", "new_payee", "network", "hour", "hours_since_sim_change",
+    "hours_since_device_change", "txns_last_hour", "payee_age_days", "account_age_days",
+    "is_collect", "on_call", "remote", "rooted", "failed_pin_24h", "distance_km", "fri",
+}
+BOOL_KEYS = {"new_payee", "is_collect", "on_call", "remote", "rooted"}
+INT_KEYS = {"txns_last_hour", "failed_pin_24h"}
+_NUMERIC_FORMS = {"lognormal", "loguniform", "uniform", "normal", "poisson", "recent"}
+
+
+# ---------------------------------------------------------------- config models
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Sizes(_Strict):
+    genuine_rows: int = Field(gt=0)
+    attack_share: float = Field(gt=0, lt=0.5)
+    n_users: int = Field(gt=0)
+
+
+class Seeds(_Strict):
+    train: list[int]
+    validation: list[int]
+    test: list[int]
+
+    @model_validator(mode="after")
+    def _disjoint(self):
+        a, b, c = set(self.train), set(self.validation), set(self.test)
+        if a & b or a & c or b & c:
+            raise ValueError("train, validation and test seeds must not overlap")
+        return self
+
+
+class Derive(_Strict):
+    new_device_hours: float = Field(gt=0)
+    sim_change_hours: float = Field(gt=0)
+    velocity_txns: int = Field(gt=0)
+    far_location_km: float = Field(gt=0)
+    no_event_hours: float = Field(gt=0)
+
+
+class Coverage(_Strict):
+    sim_change: float = Field(ge=0, le=1)
+    remote: float = Field(ge=0, le=1)
+    on_call: float = Field(ge=0, le=1)
+    rooted: float = Field(ge=0, le=1)
+
+
+class LabelNoise(_Strict):
+    attack_unreported: float = Field(ge=0, lt=1)
+    genuine_disputed: float = Field(ge=0, lt=1)
+
+
+def _check_features(features: dict[str, Any]) -> dict[str, Any]:
+    unknown = set(features) - FEATURE_KEYS
+    if unknown:
+        raise ValueError(f"unknown feature(s): {sorted(unknown)}")
+    for key, spec in features.items():
+        _check_spec(key, spec)
+    return features
+
+
+def _check_spec(key: str, spec: Any) -> None:
+    if key == "network":
+        if not isinstance(spec, dict) or set(spec) != set(NETWORKS):
+            raise ValueError(f"network must give probabilities for {NETWORKS}")
+        return
+    if key == "fri":
+        if not isinstance(spec, list) or len(spec) != 4:
+            raise ValueError("fri must be a list of 4 probabilities")
+        return
+    if isinstance(spec, bool) or not isinstance(spec, (int, float, dict)):
+        raise ValueError(f"{key}: unsupported spec {spec!r}")
+    if isinstance(spec, (int, float)):
+        if not 0 <= spec <= 1:
+            raise ValueError(f"{key}: probability must be in [0, 1]")
+        return
+    forms = set(spec) & _NUMERIC_FORMS
+    if len(forms) != 1:
+        raise ValueError(f"{key}: give exactly one of {sorted(_NUMERIC_FORMS)}")
+    allowed = forms | {"clip", "add", "range", "none"}
+    if set(spec) - allowed:
+        raise ValueError(f"{key}: unexpected keys {sorted(set(spec) - allowed)}")
+
+
+class Scenario(_Strict):
+    weight: float = Field(gt=0)
+    features: dict[str, Any] = Field(default_factory=dict)
+    immutable: list[str] = Field(default_factory=list)
+
+    @field_validator("features")
+    @classmethod
+    def _features(cls, v):
+        return _check_features(v)
+
+    @model_validator(mode="after")
+    def _immutable_known(self):
+        if set(self.immutable) - FEATURE_KEYS:
+            raise ValueError(f"unknown immutable feature(s): {self.immutable}")
+        return self
+
+
+class Side(_Strict):
+    defaults: dict[str, Any]
+
+    @field_validator("defaults")
+    @classmethod
+    def _full(cls, v):
+        _check_features(v)
+        missing = FEATURE_KEYS - set(v)
+        if missing:
+            raise ValueError(f"defaults must define every feature; missing {sorted(missing)}")
+        return v
+
+
+class GenuineSide(Side):
+    scenarios: dict[str, Scenario]
+
+
+class AttackSide(Side):
+    types: dict[str, Scenario]
+
+    @field_validator("types")
+    @classmethod
+    def _known(cls, v):
+        if set(v) != set(ATTACK_TYPES):
+            raise ValueError(f"attack types must be exactly {ATTACK_TYPES}")
+        return v
+
+
+class Evasive(_Strict):
+    share_in_normal_data: float = Field(ge=0, le=1)
+    overrides: dict[str, Any]
+
+    @field_validator("overrides")
+    @classmethod
+    def _overrides(cls, v):
+        return _check_features(v)
+
+
+class DataConfig(_Strict):
+    version: int
+    sizes: Sizes
+    seeds: Seeds
+    users: dict[str, Any]
+    max_amount: float = Field(gt=0)
+    derive: Derive
+    coverage: Coverage
+    label_noise: LabelNoise
+    evasive: Evasive
+    genuine: GenuineSide
+    attacks: AttackSide
+
+    @field_validator("users")
+    @classmethod
+    def _users(cls, v):
+        if set(v) != {"median"}:
+            raise ValueError("users must contain only `median`")
+        _check_spec("median", v["median"])
+        return v
+
+
+def load_data_config(path: str | Path = DEFAULT_DATA_CONFIG, overrides: dict | None = None
+                     ) -> DataConfig:
+    """Load and validate configs/data/v2.yaml. `overrides` is a nested dict merged on top."""
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if overrides:
+        raw = _merge(raw, overrides)
+    return DataConfig.model_validate(raw)
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    out = dict(base)
+    for k, v in extra.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+# ---------------------------------------------------------------- sampling
+def _draw(key: str, spec: Any, n: int, rng: np.random.Generator) -> np.ndarray:
+    if key == "network":
+        p = np.array([spec[k] for k in NETWORKS], dtype=float)
+        return np.array(NETWORKS, dtype=object)[rng.choice(3, size=n, p=p / p.sum())]
+    if key == "fri":
+        p = np.asarray(spec, dtype=float)
+        return rng.choice(4, size=n, p=p / p.sum()).astype(int)
+    if isinstance(spec, (int, float)):
+        return rng.random(n) < float(spec)
+    if "lognormal" in spec:
+        c, s = spec["lognormal"]
+        x = np.exp(np.log(c) + s * rng.standard_normal(n))
+    elif "loguniform" in spec:
+        lo, hi = spec["loguniform"]
+        x = np.exp(rng.uniform(np.log(lo), np.log(hi), n))
+    elif "uniform" in spec:
+        lo, hi = spec["uniform"]
+        x = rng.uniform(lo, hi, n)
+    elif "normal" in spec:
+        m, s = spec["normal"]
+        x = m + s * rng.standard_normal(n)
+    elif "poisson" in spec:
+        x = rng.poisson(spec["poisson"], n).astype(float) + spec.get("add", 0)
+    else:  # recent
+        lo, hi = spec["range"]
+        hit = rng.random(n) < spec["recent"]
+        vals = np.exp(rng.uniform(np.log(lo), np.log(hi), n))
+        x = np.where(hit, vals, float(spec["none"]))
+    if "clip" in spec:
+        x = np.clip(x, *spec["clip"])
+    if key == "hour":
+        x = np.mod(x, 24.0)
+    return x
+
+
+def _sample_block(features: dict[str, Any], n: int, rng: np.random.Generator) -> dict:
+    # Fixed key order keeps the stream stable regardless of YAML key order.
+    return {k: _draw(k, features[k], n, rng) for k in sorted(FEATURE_KEYS)}
+
+
+def _counts(weights: dict[str, float], total: int) -> dict[str, int]:
+    """Deterministic largest-remainder split of `total` rows by weight."""
+    names = list(weights)
+    w = np.array([weights[k] for k in names], dtype=float)
+    exact = total * w / w.sum()
+    base = np.floor(exact).astype(int)
+    order = np.argsort(-(exact - base), kind="stable")
+    base[order[: total - base.sum()]] += 1
+    return dict(zip(names, base.tolist(), strict=True))
+
+
+def derive_flags(df: pd.DataFrame, d: Derive) -> pd.DataFrame:
+    """(Re)compute the rule-engine flags from the raw v2 numbers. Returns the same frame."""
+    df["new_device"] = df["hours_since_device_change"].to_numpy(float) < d.new_device_hours
+    df["sim_change"] = df["hours_since_sim_change"].to_numpy(float) < d.sim_change_hours
+    df["velocity"] = df["txns_last_hour"].to_numpy(int) >= d.velocity_txns
+    df["far_location"] = df["distance_km"].to_numpy(float) > d.far_location_km
+    return df
+
+
+def _block_frame(cfg: DataConfig, raw: dict, median: np.ndarray, kind: str,
+                 attack_type: str | None, scenario: str, evasive: np.ndarray,
+                 obs_rng: np.random.Generator) -> pd.DataFrame:
+    n = len(median)
+    amount = np.clip(np.rint(median * raw["ratio"]), 1, cfg.max_amount).astype(int)
+    cov = cfg.coverage
+    sim_seen = obs_rng.random(n) < cov.sim_change
+    df = pd.DataFrame({
+        "kind": kind,
+        "attack_type": attack_type,
+        "median": median.astype(int),
+        "ratio": amount / median,
+        "amount": amount,
+        "network": raw["network"],
+        "new_payee": raw["new_payee"].astype(bool),
+        "remote": raw["remote"].astype(bool) & (obs_rng.random(n) < cov.remote),
+        "fri": raw["fri"].astype(int),
+        "u": 0.0,
+        "hour": raw["hour"].astype(float),
+        # an unseen SIM change looks like "no recent change"
+        "hours_since_sim_change": np.where(sim_seen, raw["hours_since_sim_change"],
+                                           cfg.derive.no_event_hours),
+        "hours_since_device_change": raw["hours_since_device_change"].astype(float),
+        "txns_last_hour": raw["txns_last_hour"].astype(int),
+        "payee_age_days": raw["payee_age_days"].astype(float),
+        "account_age_days": raw["account_age_days"].astype(float),
+        "is_collect": raw["is_collect"].astype(bool),
+        "on_call": raw["on_call"].astype(bool) & (obs_rng.random(n) < cov.on_call),
+        "rooted": raw["rooted"].astype(bool) & (obs_rng.random(n) < cov.rooted),
+        "failed_pin_24h": raw["failed_pin_24h"].astype(int),
+        "distance_km": raw["distance_km"].astype(float),
+        "scenario": scenario,
+        "evasive": evasive,
+        "label": kind,
+    })
+    return derive_flags(df, cfg.derive)
+
+
+def generate_v2(cfg: DataConfig, seed: int, evasive: bool = False,
+                genuine_rows: int | None = None) -> pd.DataFrame:
+    """One frame of genuine + attack rows for `seed` (columns: ALL_COLUMNS).
+
+    evasive=False: `evasive.share_in_normal_data` of attacks use the evasive overrides.
+    evasive=True:  every attack uses them (a stress test).
+    `kind` is the true class; `label` is the noisy training label.
+    """
+    rng = make_rng(seed)
+    obs_rng = make_side_rng(seed, 21)
+    ev_rng = make_side_rng(seed, 22)
+    noise_rng = make_side_rng(seed, 23)
+    u_rng = make_side_rng(seed, 24)
+
+    n_gen = cfg.sizes.genuine_rows if genuine_rows is None else genuine_rows
+    share = cfg.sizes.attack_share
+    n_att = max(len(ATTACK_TYPES), round(n_gen * share / (1 - share)))
+    medians = np.rint(_draw("median", cfg.users["median"], cfg.sizes.n_users, rng)).astype(int)
+
+    frames: list[pd.DataFrame] = []
+    g = cfg.genuine
+    for name, n in _counts({k: s.weight for k, s in g.scenarios.items()}, n_gen).items():
+        if n == 0:
+            continue
+        feats = {**g.defaults, **g.scenarios[name].features}
+        raw = _sample_block(feats, n, rng)
+        med = medians[rng.integers(0, len(medians), n)]
+        frames.append(_block_frame(cfg, raw, med, "legit", None, name,
+                                   np.zeros(n, bool), obs_rng))
+
+    a = cfg.attacks
+    ev_share = 1.0 if evasive else cfg.evasive.share_in_normal_data
+    for name, n in _counts({k: s.weight for k, s in a.types.items()}, n_att).items():
+        if n == 0:
+            continue
+        spec = a.types[name]
+        feats = {**a.defaults, **spec.features}
+        raw = _sample_block(feats, n, rng)
+        is_ev = ev_rng.random(n) < ev_share
+        if is_ev.any():
+            ev_feats = {**feats, **{k: v for k, v in cfg.evasive.overrides.items()
+                                    if k not in spec.immutable}}
+            ev_raw = _sample_block(ev_feats, n, ev_rng)
+            for k in raw:
+                raw[k] = np.where(is_ev, ev_raw[k], raw[k])
+        med = medians[rng.integers(0, len(medians), n)]
+        frames.append(_block_frame(cfg, raw, med, "attack", name, name, is_ev, obs_rng))
+
+    df = pd.concat(frames, ignore_index=True)
+    ln = cfg.label_noise
+    flip = np.where(df["kind"].to_numpy() == "attack", ln.attack_unreported, ln.genuine_disputed)
+    flipped = noise_rng.random(len(df)) < flip
+    df.loc[flipped, "label"] = np.where(df.loc[flipped, "kind"] == "attack", "legit", "attack")
+    df["u"] = u_rng.random(len(df))
+    # Shuffle so row order carries no information; the permutation is seeded too.
+    order = make_side_rng(seed, 25).permutation(len(df))
+    return df.iloc[order].reset_index(drop=True)[ALL_COLUMNS]
+
+
+def split_v1(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(legit_df, attacks_df) like sim.generate.generate, for code that expects that shape."""
+    legit = df[df["kind"] == "legit"].reset_index(drop=True)
+    attacks = df[df["kind"] == "attack"].reset_index(drop=True)
+    return legit, attacks

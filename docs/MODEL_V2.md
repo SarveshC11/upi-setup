@@ -1,0 +1,115 @@
+# Model v2: new data generator and model benchmark
+
+This adds a new synthetic data generator and a benchmark that compares candidate models
+fairly. It does **not** change the live service yet; the hybrid decision (model + rules
+floor + explanations) is the next step and will use the winner chosen here.
+
+Everything is synthetic. Numbers in `configs/data/v2.yaml` are assumptions for a research
+demo, not facts about real UPI traffic.
+
+## Why a new generator
+
+The v1 generator draws every signal independently, inside narrow ranges per attack type.
+Any realistic combination it rarely produces (for example a stolen phone sending 180x the
+usual amount with a burst of payments) is unseen territory, and the model guesses.
+
+Data v2 changes that:
+
+| Change | Why |
+|---|---|
+| Rows come from **scenarios** (stories), not independent coin flips | Signals move together as they do in a real incident |
+| **Hard genuine cases**: big deposits to new payees, new phones, travel, paying while on a call, night owls | So the model learns what false alarms look like |
+| **11 new signals**: hour, hours since SIM change, hours since device change, payments in the last hour, payee account age, payer account age, collect request, on a call, rooted/emulator device, failed PINs in 24 h, distance from usual place | More evidence per payment; these are what fraud teams commonly look at |
+| Old flags (new_device, sim_change, velocity, far_location) are **derived** from the raw numbers | The rule engine and the model always see the same payment |
+| **Realistic class balance** (attack share 1%, configurable) | Fixed per-type counts made attacks look common |
+| **Imperfect detectors** (`coverage`) and **label noise** (unreported fraud) | Real data is messy |
+| **Evasive attackers** (10% in normal data; 100% in the stress test) | Tests whether the model only learned easy giveaways |
+| Separate **train / validation / test** seeds | Thresholds, calibration and model choice never touch test seeds |
+| The hand-added 80/20 "high-value new payee" rows are gone | They patched one corner and distorted the rest |
+
+## Files
+
+| Path | What it does |
+|---|---|
+| `configs/data/v2.yaml` | All generator numbers: scenarios, attack stories, coverage, noise, seeds |
+| `sim/generate_v2.py` | `load_data_config()`, `generate_v2(cfg, seed, evasive=False)`, `split_v1()` |
+| `baselines/models_v2.py` | Feature set, monotonic directions, plain-language labels, the candidate models |
+| `eval/benchmark_models.py` | Runs the benchmark and writes `results/benchmark_v2/` |
+| `tests/test_generate_v2.py`, `tests/test_models_v2.py` | Determinism, derived flags, attack signatures, evasive mode, monotonicity |
+| `pyproject.toml` | New optional extra `bench` (LightGBM, XGBoost) |
+
+## Run it
+
+macOS / Linux (Terminal):
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate            # every new Terminal window
+python -m pip install -e ".[dev,ml,bench]"
+python -m pytest tests/test_generate_v2.py tests/test_models_v2.py
+python -m eval.benchmark_models --out results/benchmark_v2          # full, ~12-20 min
+python -m eval.benchmark_models --out results/bench_quick --quick   # smoke test, ~1-2 min
+open results/benchmark_v2/report.md
+```
+
+If LightGBM fails to import on a Mac, run `brew install libomp`.
+
+Windows (PowerShell): use `py -3.12 -m venv .venv` and `.\.venv\Scripts\Activate.ps1`, and
+backslashes in paths; the other commands are the same.
+
+To look at the data in a spreadsheet:
+
+```bash
+python -c "from sim.generate_v2 import load_data_config, generate_v2; generate_v2(load_data_config(), 1).to_csv('sample_seed1.csv', index=False)"
+```
+
+Outputs in the `--out` folder: `report.md` (start here), `summary.csv`,
+`per_type_recall_at_5pct.csv`, `leave_one_type_out.csv`, `hybrid_floor.csv`, `presets.csv`,
+`calibration_winner.csv`, `run_info.json` (seeds, versions, git commit, config hash).
+
+## How the benchmark is judged
+
+Accuracy is meaningless when 99% of payments are genuine (always saying "genuine" is 99%
+accurate), so the benchmark reports:
+
+- **Average precision (PR-AUC)**: how well attacks rank above genuine payments. Main metric.
+- **Recall at a friction budget**: the threshold is set on validation so that 1% or 5% of
+  genuine payments get an extra check; we then measure what share of attacks is caught.
+- **Value caught**: the share of attacked rupees caught at the 5% budget.
+- **Evasive stress test**: the same, when every attacker hides what they can.
+- **Leave one attack type out**: retrain without one attack type and see how much of that
+  never-seen type is still caught.
+- **Monotonic violations**: switch one risk signal on (new payee, remote app, SIM change
+  2 h ago, +5 payments, +3 failed PINs, 500 km away, ...) and count how often the score
+  goes **down**. A model that does this is hard to defend and can be gamed.
+- **Latency** for a single payment, and **calibration** of the winner.
+
+### Rules as a floor
+
+The deployed decision will be `final = max(model risk, rules risk)` with a choice of when the
+rules may override. `floor from N` means the rules override only when their own score is at
+least N points: 0 = always take the higher of the two, 50 = rule tier 2 or 3, 70 = tier 3 only.
+The benchmark scores every model with every floor and selects the winner on **validation**
+seeds (test seeds are never used for the choice):
+
+1. Only systems that **never lowered the score** when a risk signal was switched on are
+   eligible (`monotonic_violation_rate == 0`, all v2 features).
+2. Among those, the highest validation average precision wins.
+
+Unconstrained models are slightly more accurate (about 0.02 AP on validation) but can lower
+a payment's risk when it becomes more suspicious. In a live demo, or to an attacker, that
+looks broken, so we accept the small accuracy cost. The report still names the best system
+of any kind and the gap. With the default config the full run picks `histgb_monotonic` with
+the rules floor from 70 points. The `--quick` run uses about 160 attack examples, so it can
+pick a different (statistically tied) monotonic model; use the full run for decisions.
+
+The rules always run (they take microseconds). If the model is missing, errors, is too slow,
+or the input is outside its training range, the rules decide alone.
+
+## Limitations
+
+- The model is trained and tested on data from the same simulator family. Good numbers mean
+  "it learned the simulator well", not "it will catch real fraud".
+- The v1 rule engine only uses the 10 old signals, so it is at a disadvantage on v2 data.
+- The attack stories, the hard genuine cases and the evasive behaviour are our assumptions.
+  The leave-one-type-out and evasive results are the honest measure of how far they carry.
