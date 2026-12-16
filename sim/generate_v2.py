@@ -49,7 +49,10 @@ V2_COLUMNS = [
     "payee_age_days", "account_age_days", "is_collect", "on_call", "rooted",
     "failed_pin_24h", "distance_km", "started_from",
 ]
-META_COLUMNS = ["attack_category", "scenario", "evasive", "label"]
+# reported / report_delay_hours: when the victim complains (labels for simulating today's
+# complaint-driven freezes; never model inputs).
+META_COLUMNS = ["attack_category", "scenario", "evasive", "label", "reported",
+                "report_delay_hours"]
 ALL_COLUMNS = NETWORK_COLUMNS + V1_COLUMNS + V2_COLUMNS + META_COLUMNS
 
 # Raw features a scenario may describe. `remote`, `on_call` and `rooted` are the TRUE events;
@@ -127,6 +130,49 @@ class Network(_Strict):
         if not 1 <= v[0] <= v[1]:
             raise ValueError("mules_per_ring must be [low, high] with 1 <= low <= high")
         return v
+
+
+class ReportSpec(_Strict):
+    report_prob: float = Field(ge=0, le=1)
+    delay_hours: dict[str, Any]
+
+    @field_validator("delay_hours")
+    @classmethod
+    def _numeric(cls, v):
+        _check_spec("delay_hours", v)
+        return v
+
+
+class Reporting(_Strict):
+    takeover: ReportSpec
+    manipulation: ReportSpec
+
+
+class Hops(_Strict):
+    forward_share: dict[str, Any]
+    delay_minutes: dict[str, Any]
+    layers: tuple[int, int]
+    next_accounts_per_mule: tuple[int, int]
+
+    @field_validator("forward_share", "delay_minutes")
+    @classmethod
+    def _numeric(cls, v, info):
+        _check_spec(info.field_name, v)
+        return v
+
+    @field_validator("layers", "next_accounts_per_mule")
+    @classmethod
+    def _range(cls, v):
+        if not 1 <= v[0] <= v[1]:
+            raise ValueError("ranges must be [low, high] with 1 <= low <= high")
+        return v
+
+
+class Abuse(_Strict):
+    scenario: str
+    payers_per_campaign: int = Field(gt=0)
+    window_minutes: float = Field(gt=0)
+    target_top_payees: int = Field(gt=0)
 
 
 class LabelNoise(_Strict):
@@ -233,12 +279,21 @@ class DataConfig(_Strict):
     users: dict[str, Any]
     max_amount: float = Field(gt=0)
     network: Network
+    reporting: Reporting
+    hops: Hops
+    abuse: Abuse
     derive: Derive
     coverage: Coverage
     label_noise: LabelNoise
     evasive: Evasive
     genuine: GenuineSide
     attacks: AttackSide
+
+    @model_validator(mode="after")
+    def _abuse_scenario_exists(self):
+        if self.abuse.scenario not in self.genuine.scenarios:
+            raise ValueError(f"abuse.scenario {self.abuse.scenario!r} is not a genuine scenario")
+        return self
 
     @field_validator("users")
     @classmethod
@@ -368,6 +423,8 @@ def _block_frame(cfg: DataConfig, raw: dict, median: np.ndarray, kind: str,
         "scenario": scenario,
         "evasive": evasive,
         "label": kind,
+        "reported": False,
+        "report_delay_hours": np.nan,
     })
     return derive_flags(df, cfg.derive)
 
@@ -423,6 +480,7 @@ def generate_v2(cfg: DataConfig, seed: int, evasive: bool = False,
 
     df = pd.concat(frames, ignore_index=True)
     _assign_network(cfg, df, make_side_rng(seed, 26))
+    _assign_reporting(cfg, df, make_side_rng(seed, 27))
     ln = cfg.label_noise
     flip = np.where(df["kind"].to_numpy() == "attack", ln.attack_unreported, ln.genuine_disputed)
     flipped = noise_rng.random(len(df)) < flip
@@ -453,6 +511,18 @@ def _assign_network(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator)
     w = 1.0 / np.arange(1, net.genuine_payees + 1) ** net.payee_popularity
     payee_num[honest] = rng.choice(net.genuine_payees, size=len(honest), p=w / w.sum())
     ts[honest] = rng.integers(0, net.days, len(honest)) * 1440.0 + hour_min[honest]
+
+    # abusers: groups of payers hit one busy honest shop within a short window
+    ab = cfg.abuse
+    abuse_rows = rng.permutation(np.flatnonzero(df["scenario"].to_numpy() == ab.scenario))
+    top = min(ab.target_top_payees, net.genuine_payees)
+    for k in range(0, len(abuse_rows), ab.payers_per_campaign):
+        group = abuse_rows[k:k + ab.payers_per_campaign]
+        start = rng.uniform(0, net.days * 1440.0 - ab.window_minutes)
+        payee_num[group] = int(rng.integers(0, top))     # account 0 is the busiest
+        ts[group] = start + rng.uniform(0, ab.window_minutes, len(group))
+    if len(abuse_rows):   # keep the hour signal consistent with the chosen times
+        df.loc[abuse_rows, "hour"] = (ts[abuse_rows] % 1440.0) / 60.0
 
     # attacks: victims -> mules -> rings, per attack type
     next_mule, next_ring = net.genuine_payees, 0
@@ -495,6 +565,61 @@ def _assign_network(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator)
     df["payee_id"] = [f"P{labels[p]:06d}" for p in payee_num]
     df["ring_id"] = ring
     df["ts_minutes"] = ts
+
+
+def _assign_reporting(cfg: DataConfig, df: pd.DataFrame, rng: np.random.Generator) -> None:
+    """Decide, per scam victim, whether and how late they report. In place."""
+    for cat in ATTACK_CATEGORIES:
+        spec = getattr(cfg.reporting, cat)
+        rows = np.flatnonzero((df["attack_category"] == cat).to_numpy())
+        if not len(rows):
+            continue
+        reported = rng.random(len(rows)) < spec.report_prob
+        delay = _draw("delay_hours", spec.delay_hours, len(rows), rng)
+        df.loc[rows, "reported"] = reported
+        df.loc[rows, "report_delay_hours"] = np.where(reported, delay, np.nan)
+
+
+def generate_hops(cfg: DataConfig, df: pd.DataFrame, seed: int) -> pd.DataFrame:
+    """Onward transfers made by mule accounts after they receive scam money.
+
+    For every scam payment the receiving mule forwards `forward_share` of it to one of its
+    next-layer accounts after `delay_minutes`; that account does the same, for `layers` hops in
+    total, and the last account cashes out. One row per hop:
+
+        source_ts, from_account, to_account, ts_minutes, amount, layer, payment_index
+
+    `payment_index` is the row in `df` whose money is moving. `to_account == "CASHOUT"` means
+    the money left the banking system (ATM, crypto, gift cards). Accounts after the first mule
+    are named "L<number>" and never appear in `df`. Deterministic for (cfg, df, seed).
+    """
+    rng = make_side_rng(seed, 28)
+    h = cfg.hops
+    att = df[df["kind"] == "attack"].sort_values("ts_minutes", kind="stable")
+    next_of: dict[str, list[str]] = {}
+    counter = 0
+
+    def nexts(account: str) -> list[str]:
+        nonlocal counter
+        if account not in next_of:
+            k = int(rng.integers(h.next_accounts_per_mule[0], h.next_accounts_per_mule[1] + 1))
+            next_of[account] = [f"L{counter + j:06d}" for j in range(k)]
+            counter += k
+        return next_of[account]
+
+    rows = []
+    for idx, r in zip(att.index, att.itertuples(index=False), strict=True):
+        n_layers = int(rng.integers(h.layers[0], h.layers[1] + 1))
+        account, t, amount = r.payee_id, float(r.ts_minutes), float(r.amount)
+        for layer in range(1, n_layers + 1):
+            t += float(_draw("delay_minutes", h.delay_minutes, 1, rng)[0])
+            amount *= float(_draw("forward_share", h.forward_share, 1, rng)[0])
+            cands = nexts(account)
+            to = "CASHOUT" if layer == n_layers else cands[int(rng.integers(0, len(cands)))]
+            rows.append((float(r.ts_minutes), account, to, t, round(amount, 2), layer, idx))
+            account = to
+    return pd.DataFrame(rows, columns=["source_ts", "from_account", "to_account", "ts_minutes",
+                                       "amount", "layer", "payment_index"])
 
 
 def split_v1(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:

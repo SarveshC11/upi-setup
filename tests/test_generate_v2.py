@@ -163,3 +163,54 @@ def test_busy_honest_shops_exist_but_are_not_absurd(cfg):
     per_shop = df[df["kind"] == "legit"].groupby("payee_id").size()
     assert per_shop.max() > 50
     assert per_shop.max() < 0.05 * len(df)
+
+
+def test_victims_report_late_or_never(cfg):
+    df = generate_v2(cfg, 16)
+    att = df[df["kind"] == "attack"]
+    rate = att.groupby("attack_category")["reported"].mean()
+    assert rate["takeover"] > rate["manipulation"]
+    delay = att.groupby("attack_category")["report_delay_hours"].median()
+    assert delay["manipulation"] > delay["takeover"]
+    assert att.loc[~att["reported"], "report_delay_hours"].isna().all()
+    assert (att.loc[att["reported"], "report_delay_hours"] > 0).all()
+    honest = df[df["kind"] == "legit"]
+    assert not honest["reported"].any()
+
+
+def test_abusers_hit_a_busy_shop_in_a_short_window(cfg):
+    df = generate_v2(cfg, 17)
+    ab = df[df["scenario"] == cfg.abuse.scenario]
+    assert len(ab) > 0
+    assert (ab["kind"] == "legit").all() and ab["on_call"].mean() > 0.5
+    for _, g in ab.groupby("payee_id"):
+        assert g["ts_minutes"].max() - g["ts_minutes"].min() <= cfg.abuse.window_minutes
+        assert g["payer_id"].nunique() >= 2
+    # the targets are honest accounts that also receive ordinary payments
+    targets = set(ab["payee_id"])
+    honest = df[(df["kind"] == "legit") & (df["scenario"] != cfg.abuse.scenario)]
+    assert targets <= set(honest["payee_id"])
+
+
+def test_mules_forward_money_onward_then_cash_out(cfg):
+    from sim.generate_v2 import generate_hops
+    df = generate_v2(cfg, 18)
+    hops = generate_hops(cfg, df, 18)
+    assert hops.equals(generate_hops(cfg, df, 18))
+    att_idx = set(df.index[df["kind"] == "attack"])
+    assert set(hops["payment_index"]) == att_idx       # every scam payment moves on
+    assert (hops["ts_minutes"] > hops["source_ts"]).all()
+    assert hops["layer"].between(*cfg.hops.layers).all()
+    # each payment's chain ends in a cash-out, and the amount only shrinks along the chain
+    for _, chain in hops.groupby("payment_index"):
+        chain = chain.sort_values("layer")
+        assert chain["to_account"].iloc[-1] == "CASHOUT"
+        assert chain["amount"].is_monotonic_decreasing
+        assert chain["amount"].iloc[0] <= df.loc[chain["payment_index"].iloc[0], "amount"]
+
+
+def test_label_columns_are_never_model_inputs():
+    from baselines.models_v2 import FEATURES_LEGACY, FEATURES_V2
+    leaks = {"kind", "label", "attack_type", "attack_category", "scenario", "evasive",
+             "reported", "report_delay_hours", "ring_id", "payee_id", "payer_id", "u"}
+    assert not leaks & set(FEATURES_V2) and not leaks & set(FEATURES_LEGACY)

@@ -1,7 +1,7 @@
 {
   "command": "python -m eval.benchmark_models",
   "data_config": "/home/claude/repo/configs/data/v2.yaml",
-  "data_config_sha256": "2c3e461e02efcd46",
+  "data_config_sha256": "c580be2d434befe7",
   "git_commit": "28e60db",
   "python": "3.13.18",
   "libraries": {
@@ -38,12 +38,12 @@
   "winner": "histgb_monotonic",
   "winner_floor_from": 70,
   "winner_rule": "best never-lowers-risk system",
-  "winner_gap_to_best_overall": 0.0241497960540189,
+  "winner_gap_to_best_overall": 0.030233580312219677,
   "best_overall_on_validation": "histgb + rules floor from 70",
   "best_monotonic_on_validation": "histgb_monotonic + rules floor from 70",
   "calibration": {
-    "brier_raw": 0.0036509760928493265,
-    "brier_calibrated": 0.003639364477747766
+    "brier_raw": 0.0035613866447813847,
+    "brier_calibrated": 0.0035805914261083944
   },
-  "seconds": 1039.1
+  "seconds": 1046.0
 }

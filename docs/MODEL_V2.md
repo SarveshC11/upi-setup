@@ -112,6 +112,27 @@ of day always matches the `hour` signal). Settings live under `network:` in
 Simplifications to remember: `new_payee` is still drawn per payment rather than from each
 payer's own history, and mules only receive scam money (no mixed use).
 
+## Step 1c changes (onward hops, late reporting, abusers)
+
+These are what the later policy simulation needs; none of them are model inputs.
+
+- **Late or no reporting** (`reporting:` in the config). Each scam row gets `reported` and
+  `report_delay_hours`. Defaults: takeover victims report 70% of the time within 1 to 72 hours;
+  manipulated victims report 40% of the time, 6 hours to 3 weeks later. These are assumptions:
+  the policy comparison will test a range. Honest rows are never reported.
+- **Onward hops** (`hops:`). `generate_hops(cfg, df, seed)` returns a separate table of
+  mule-to-next-account transfers: each scam payment is forwarded 1 to 3 times, 2 to 90 minutes
+  apart, losing a few percent each hop, and the last hop is `CASHOUT`. It is separate from the
+  payments frame because these transfers are not victim payments and must not train the model.
+- **Abusers** (`abuse:`). A small genuine scenario, `abuse_freeze`, makes tiny payments to a
+  new payee while on a call. The generator groups them 8 at a time and aims each group at one
+  of the 50 busiest honest shops within a 60-minute window. They are labelled genuine (no money
+  is stolen); they exist to test that a receiving-account counter cannot be used to freeze an
+  innocent shop.
+- A test checks that no label column (`kind`, `label`, `attack_type`, `attack_category`,
+  `scenario`, `evasive`, `reported`, `report_delay_hours`, `ring_id`, IDs, `u`) is ever a model
+  feature.
+
 ## Train and save the chosen model
 
 ```bash

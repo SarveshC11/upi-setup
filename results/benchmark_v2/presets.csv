@@ -1,15 +1,15 @@
 preset,expected,rules_v1,logistic_regression,random_forest,histgb,histgb_monotonic,lightgbm,lightgbm_monotonic,xgboost,xgboost_monotonic,histgb_monotonic_legacy10,isolation_forest
-Chai stall,legit,5,0,0,0,0,0,0,0,0,0,14
-Genuine bill payment link,legit,25,2,14,15,11,9,10,9,7,8,42
-Rent to known landlord,legit,25,0,0,0,0,0,0,0,0,1,28
-Deposit to new genuine payee,legit,40,3,1,0,1,0,2,0,2,14,42
-Traveller paying a hotel,legit,55,1,2,0,2,0,2,1,2,14,52
-"New phone, normal payment",legit,30,0,0,0,0,0,0,0,0,0,28
-SIM-swap fraud,attack,100,100,87,88,100,94,100,99,100,96,86
-Screen-share scam,attack,70,98,58,18,99,12,100,20,100,90,58
-Stolen phone,attack,65,99,85,84,100,85,100,97,100,92,71
-"Stolen phone, careful thief",attack,45,75,74,59,75,43,83,55,79,14,56
-Fake merchant collect request,attack,60,98,96,97,99,98,100,98,100,96,65
-QR 'scan to receive' scam,attack,25,29,91,92,88,92,84,93,88,14,46
-Fake customer care,attack,55,90,91,96,99,96,100,97,100,85,53
-Phishing link (fake KYC SMS),attack,25,48,95,94,95,98,98,98,97,14,50
+Chai stall,legit,5,0,0,0,0,0,0,0,0,0,13
+Genuine bill payment link,legit,25,3,18,4,15,5,12,4,14,11,41
+Rent to known landlord,legit,25,0,0,0,0,0,0,0,0,1,29
+Deposit to new genuine payee,legit,40,3,1,0,2,0,2,0,2,15,42
+Traveller paying a hotel,legit,55,1,2,0,2,0,2,0,2,16,50
+"New phone, normal payment",legit,30,0,0,0,0,0,0,0,0,0,27
+SIM-swap fraud,attack,100,100,89,94,100,97,100,100,100,95,87
+Screen-share scam,attack,70,97,62,11,99,7,99,38,99,92,59
+Stolen phone,attack,65,99,88,92,100,94,100,100,100,94,72
+"Stolen phone, careful thief",attack,45,77,71,30,75,48,85,45,84,16,55
+Fake merchant collect request,attack,60,98,97,98,100,98,100,98,100,95,65
+QR 'scan to receive' scam,attack,25,28,85,87,74,86,77,92,78,15,47
+Fake customer care,attack,55,88,93,95,99,94,99,96,99,86,54
+Phishing link (fake KYC SMS),attack,25,52,95,95,95,96,96,97,94,15,50
