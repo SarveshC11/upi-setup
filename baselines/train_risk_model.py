@@ -30,7 +30,7 @@ from baselines.models_v2 import candidates, feature_frame, fit, predict_risk
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODEL_CONFIG = ROOT / "configs" / "model" / "risk_v3.yaml"
-FEATURE_SCHEMA_VERSION = 2
+FEATURE_SCHEMA_VERSION = 3   # 3: adds started_qr / started_link
 TIERS = ("1", "2", "3")
 
 

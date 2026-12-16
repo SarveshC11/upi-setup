@@ -70,6 +70,24 @@ Outputs in the `--out` folder: `report.md` (start here), `summary.csv`,
 `per_type_recall_at_5pct.csv`, `leave_one_type_out.csv`, `hybrid_floor.csv`, `presets.csv`,
 `calibration_winner.csv`, `run_info.json` (seeds, versions, git commit, config hash).
 
+## Step 1a changes (scam types and how payments start)
+
+- **New signal `started_from`**: `manual` (picked a contact or typed a UPI ID), `qr` (scanned
+  a QR code) or `link` (tapped a payment link). Most honest shop payments start from a QR, so
+  the model is not forced to treat QR as risky; a link can only add risk.
+- **New scam stories**: `qr_scam` ("scan to receive money"), `fake_care` (fake helpline,
+  "pay a fee for your refund") and `phishing_link` (fake KYC / electricity / parcel SMS).
+- **`collect` now means a fake *merchant* collect request**: NPCI stopped person-to-person
+  collect requests from 1 October 2025.
+- **New honest story `bill_link`**: genuine payment links, so links are not fraud-only.
+- **Attack categories**: each attack type is `takeover` (SIM swap, stolen phone, replay) or
+  `manipulation` (the victim is tricked into paying). The mix is 18% takeover / 82%
+  manipulation, following RBI's statement that account takeover is now rare and most fraud is
+  authorised push payment. The report shows recall for each category separately.
+- Attack share raised from 1% to 1.5% so each of the 8 attack types has enough examples.
+- Model features gain `started_qr` and `started_link`; the saved model's
+  `feature_schema_version` is now 3, so retrain any saved model file.
+
 ## Train and save the chosen model
 
 ```bash

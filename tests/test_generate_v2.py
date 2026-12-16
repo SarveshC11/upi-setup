@@ -91,3 +91,28 @@ def test_bad_config_is_rejected():
         load_data_config(overrides={"genuine": {"defaults": {"typo_feature": 0.1}}})
     with pytest.raises(ValueError):
         load_data_config(overrides={"seeds": {"test": [1]}})
+
+
+def test_new_scam_stories_and_started_from(cfg):
+    from sim.generate_v2 import STARTED_FROM
+    df = generate_v2(cfg, 9)
+    assert set(df["started_from"]) <= set(STARTED_FROM)
+    att = df[df["kind"] == "attack"]
+    assert (att.loc[att["attack_type"] == "qr_scam", "started_from"] == "qr").all()
+    assert (att.loc[att["attack_type"] == "phishing_link", "started_from"] == "link").all()
+    assert att.loc[att["attack_type"] == "fake_care", "on_call"].mean() > 0.6
+    # honest people scan QR codes too, so QR must not be a fraud-only signal
+    honest = df[df["kind"] == "legit"]
+    assert (honest["started_from"] == "qr").mean() > 0.4
+    assert (df.loc[df["scenario"] == "bill_link", "started_from"] == "link").all()
+
+
+def test_attack_categories_follow_config(cfg):
+    df = generate_v2(cfg, 10)
+    att = df[df["kind"] == "attack"]
+    assert set(att["attack_category"]) == {"takeover", "manipulation"}
+    assert df.loc[df["kind"] == "legit", "attack_category"].isna().all()
+    takeover = set(att.loc[att["attack_category"] == "takeover", "attack_type"])
+    assert takeover == {"simswap", "stolen", "replay"}
+    # RBI: most fraud is now manipulation (authorised push payment), not takeover
+    assert (att["attack_category"] == "manipulation").mean() > 0.7

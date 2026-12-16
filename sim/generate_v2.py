@@ -31,7 +31,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_CONFIG = ROOT / "configs" / "data" / "v2.yaml"
 
 NETWORKS = ("home", "mobile", "public")
-ATTACK_TYPES = ("simswap", "screenshare", "collect", "replay", "stolen")
+STARTED_FROM = ("manual", "qr", "link")   # how the payer started the payment
+ATTACK_TYPES = (
+    "simswap", "stolen", "replay",                                   # account takeover
+    "screenshare", "collect", "qr_scam", "fake_care", "phishing_link",  # manipulation scams
+)
+ATTACK_CATEGORIES = ("takeover", "manipulation")
 
 V1_COLUMNS = [
     "kind", "attack_type", "median", "ratio", "amount", "new_device", "network", "new_payee",
@@ -40,9 +45,9 @@ V1_COLUMNS = [
 V2_COLUMNS = [
     "hour", "hours_since_sim_change", "hours_since_device_change", "txns_last_hour",
     "payee_age_days", "account_age_days", "is_collect", "on_call", "rooted",
-    "failed_pin_24h", "distance_km",
+    "failed_pin_24h", "distance_km", "started_from",
 ]
-META_COLUMNS = ["scenario", "evasive", "label"]
+META_COLUMNS = ["attack_category", "scenario", "evasive", "label"]
 ALL_COLUMNS = V1_COLUMNS + V2_COLUMNS + META_COLUMNS
 
 # Raw features a scenario may describe. `remote`, `on_call` and `rooted` are the TRUE events;
@@ -51,10 +56,12 @@ FEATURE_KEYS = {
     "ratio", "new_payee", "network", "hour", "hours_since_sim_change",
     "hours_since_device_change", "txns_last_hour", "payee_age_days", "account_age_days",
     "is_collect", "on_call", "remote", "rooted", "failed_pin_24h", "distance_km", "fri",
+    "started_from",
 }
 BOOL_KEYS = {"new_payee", "is_collect", "on_call", "remote", "rooted"}
 INT_KEYS = {"txns_last_hour", "failed_pin_24h"}
 _NUMERIC_FORMS = {"lognormal", "loguniform", "uniform", "normal", "poisson", "recent"}
+_CATEGORICAL = {"network": NETWORKS, "started_from": STARTED_FROM}
 
 
 # ---------------------------------------------------------------- config models
@@ -111,9 +118,10 @@ def _check_features(features: dict[str, Any]) -> dict[str, Any]:
 
 
 def _check_spec(key: str, spec: Any) -> None:
-    if key == "network":
-        if not isinstance(spec, dict) or set(spec) != set(NETWORKS):
-            raise ValueError(f"network must give probabilities for {NETWORKS}")
+    if key in _CATEGORICAL:
+        names = _CATEGORICAL[key]
+        if not isinstance(spec, dict) or set(spec) != set(names):
+            raise ValueError(f"{key} must give probabilities for {names}")
         return
     if key == "fri":
         if not isinstance(spec, list) or len(spec) != 4:
@@ -137,6 +145,7 @@ class Scenario(_Strict):
     weight: float = Field(gt=0)
     features: dict[str, Any] = Field(default_factory=dict)
     immutable: list[str] = Field(default_factory=list)
+    category: str | None = None          # attacks only: "takeover" or "manipulation"
 
     @field_validator("features")
     @classmethod
@@ -175,6 +184,9 @@ class AttackSide(Side):
     def _known(cls, v):
         if set(v) != set(ATTACK_TYPES):
             raise ValueError(f"attack types must be exactly {ATTACK_TYPES}")
+        bad = [k for k, s in v.items() if s.category not in ATTACK_CATEGORIES]
+        if bad:
+            raise ValueError(f"attack types {bad} need a category from {ATTACK_CATEGORIES}")
         return v
 
 
@@ -228,9 +240,10 @@ def _merge(base: dict, extra: dict) -> dict:
 
 # ---------------------------------------------------------------- sampling
 def _draw(key: str, spec: Any, n: int, rng: np.random.Generator) -> np.ndarray:
-    if key == "network":
-        p = np.array([spec[k] for k in NETWORKS], dtype=float)
-        return np.array(NETWORKS, dtype=object)[rng.choice(3, size=n, p=p / p.sum())]
+    if key in _CATEGORICAL:
+        names = _CATEGORICAL[key]
+        p = np.array([spec[k] for k in names], dtype=float)
+        return np.array(names, dtype=object)[rng.choice(len(names), size=n, p=p / p.sum())]
     if key == "fri":
         p = np.asarray(spec, dtype=float)
         return rng.choice(4, size=n, p=p / p.sum()).astype(int)
@@ -289,7 +302,7 @@ def derive_flags(df: pd.DataFrame, d: Derive) -> pd.DataFrame:
 
 def _block_frame(cfg: DataConfig, raw: dict, median: np.ndarray, kind: str,
                  attack_type: str | None, scenario: str, evasive: np.ndarray,
-                 obs_rng: np.random.Generator) -> pd.DataFrame:
+                 obs_rng: np.random.Generator, category: str | None = None) -> pd.DataFrame:
     n = len(median)
     amount = np.clip(np.rint(median * raw["ratio"]), 1, cfg.max_amount).astype(int)
     cov = cfg.coverage
@@ -318,6 +331,8 @@ def _block_frame(cfg: DataConfig, raw: dict, median: np.ndarray, kind: str,
         "rooted": raw["rooted"].astype(bool) & (obs_rng.random(n) < cov.rooted),
         "failed_pin_24h": raw["failed_pin_24h"].astype(int),
         "distance_km": raw["distance_km"].astype(float),
+        "started_from": raw["started_from"],
+        "attack_category": category,
         "scenario": scenario,
         "evasive": evasive,
         "label": kind,
@@ -371,7 +386,8 @@ def generate_v2(cfg: DataConfig, seed: int, evasive: bool = False,
             for k in raw:
                 raw[k] = np.where(is_ev, ev_raw[k], raw[k])
         med = medians[rng.integers(0, len(medians), n)]
-        frames.append(_block_frame(cfg, raw, med, "attack", name, name, is_ev, obs_rng))
+        frames.append(_block_frame(cfg, raw, med, "attack", name, name, is_ev, obs_rng,
+                                   category=spec.category))
 
     df = pd.concat(frames, ignore_index=True)
     ln = cfg.label_noise

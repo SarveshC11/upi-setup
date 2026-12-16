@@ -33,7 +33,7 @@ def test_saves_model_and_readable_metadata(saved):
     art = joblib.load(out)
     assert callable(art["model"].predict_proba)
     assert art["model_version"] == "upi-risk-v3"
-    assert art["feature_schema_version"] == 2
+    assert art["feature_schema_version"] == 3
     assert art["features"] == meta["features"]
     side = json.loads(out.with_suffix(".json").read_text())
     assert side["tier_thresholds"] == meta["tier_thresholds"]

@@ -25,6 +25,7 @@ FEATURES_V2: list[str] = [
     "txns_last_hour", "log_hours_since_sim_change", "log_hours_since_device_change",
     "remote", "on_call", "is_collect", "rooted", "failed_pin_24h", "log_distance_km",
     "log_payee_age_days", "log_account_age_days", "hour_sin", "hour_cos",
+    "started_qr", "started_link",
 ]
 FEATURES_LEGACY: list[str] = [
     "log_ratio", "new_device", "net_not_home", "net_public", "new_payee", "velocity",
@@ -37,6 +38,9 @@ MONOTONIC: dict[str, int] = {
     "log_hours_since_device_change": -1, "remote": 1, "on_call": 1, "is_collect": 1,
     "rooted": 1, "failed_pin_24h": 1, "log_distance_km": 1, "log_payee_age_days": -1,
     "log_account_age_days": 0, "hour_sin": 0, "hour_cos": 0,
+    # QR is how most honest shop payments start, so no direction is forced; a payment opened
+    # from a link can only add risk.
+    "started_qr": 0, "started_link": 1,
     # legacy-only flags
     "new_device": 1, "velocity": 1, "sim_change": 1, "far_location": 1,
 }
@@ -53,7 +57,9 @@ FEATURE_LABELS: dict[str, str] = {
     "rooted": "Rooted / emulator device", "failed_pin_24h": "Failed PINs (24 h)",
     "log_distance_km": "Distance from usual place", "log_payee_age_days": "Payee account age",
     "log_account_age_days": "Payer account age", "hour_sin": "Time of day",
-    "hour_cos": "Time of day", "new_device": "New device", "velocity": "Rapid payments",
+    "hour_cos": "Time of day", "started_qr": "Started from a QR scan",
+    "started_link": "Opened from a payment link", "new_device": "New device",
+    "velocity": "Rapid payments",
     "sim_change": "Recent SIM change", "far_location": "Far from usual place",
 }
 
@@ -74,6 +80,10 @@ def feature_frame(df: pd.DataFrame, names: list[str] = FEATURES_V2) -> pd.DataFr
             v = (net == "mobile").astype(float)
         elif f == "net_public":
             v = (net == "public").astype(float)
+        elif f == "started_qr":
+            v = (df["started_from"].to_numpy() == "qr").astype(float)
+        elif f == "started_link":
+            v = (df["started_from"].to_numpy() == "link").astype(float)
         elif f == "hour_sin":
             v = np.sin(2 * np.pi * df["hour"].to_numpy(float) / 24)
         elif f == "hour_cos":

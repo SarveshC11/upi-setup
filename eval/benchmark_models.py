@@ -81,6 +81,11 @@ def evaluate(risk: np.ndarray, df: pd.DataFrame, thresholds: dict[float, float])
         out[f"genuine_flagged_at_{tag}"] = flag[~y].mean()
         out[f"value_caught_at_{tag}"] = amt[y & flag].sum() / amt[y].sum()
         out[f"precision_at_{tag}"] = (flag & y).sum() / max(1, flag.sum())
+        if "attack_category" in df:
+            for cat in ("takeover", "manipulation"):
+                m = y & (df["attack_category"] == cat).to_numpy()
+                if m.any():
+                    out[f"recall_{cat}_at_{tag}"] = flag[m].mean()
     return out
 
 
@@ -126,6 +131,9 @@ PERTURBATIONS = {
     "far_away_500km": lambda d: d.assign(distance_km=np.maximum(d["distance_km"], 500.0)),
     "fri_up_one": lambda d: d.assign(fri=np.minimum(d["fri"] + 1, 3)),
     "amount_x5": lambda d: d.assign(amount=d["amount"] * 5, ratio=d["ratio"] * 5),
+    # manual -> link only: QR has no forced direction, so qr -> link is not a pure risk increase
+    "opened_from_link": lambda d: d.assign(
+        started_from=np.where(d["started_from"] == "manual", "link", d["started_from"])),
 }
 
 
@@ -154,10 +162,12 @@ _NEUTRAL = dict(
     median=400, amount=400, network="home", new_payee=False, fri=0, hour=14.0,
     hours_since_sim_change=720.0, hours_since_device_change=720.0, txns_last_hour=0,
     payee_age_days=900.0, account_age_days=1200.0, is_collect=False, on_call=False,
-    remote=False, rooted=False, failed_pin_24h=0, distance_km=3.0,
+    remote=False, rooted=False, failed_pin_24h=0, distance_km=3.0, started_from="manual",
 )
 PRESETS: dict[str, tuple[str, dict]] = {
-    "Chai stall": ("legit", dict(amount=288, network="mobile")),
+    "Chai stall": ("legit", dict(amount=288, network="mobile", started_from="qr")),
+    "Genuine bill payment link": ("legit", dict(
+        amount=1200, new_payee=True, started_from="link", payee_age_days=2500.0)),
     "Rent to known landlord": ("legit", dict(amount=15000, hour=10.0)),
     "Deposit to new genuine payee": ("legit", dict(
         amount=45000, median=250, new_payee=True, payee_age_days=1500.0, hour=12.0)),
@@ -178,9 +188,15 @@ PRESETS: dict[str, tuple[str, dict]] = {
     "Stolen phone, careful thief": ("attack", dict(
         amount=2000, median=250, network="mobile", new_payee=True, txns_last_hour=1,
         distance_km=300.0, failed_pin_24h=3, hour=23.0, payee_age_days=200.0)),
-    "Collect-request scam": ("attack", dict(
+    "Fake merchant collect request": ("attack", dict(
         amount=5000, is_collect=True, new_payee=True, on_call=True, fri=2,
         payee_age_days=5.0)),
+    "QR 'scan to receive' scam": ("attack", dict(
+        amount=4000, new_payee=True, on_call=True, started_from="qr", payee_age_days=8.0)),
+    "Fake customer care": ("attack", dict(
+        amount=2500, new_payee=True, on_call=True, remote=True, payee_age_days=12.0)),
+    "Phishing link (fake KYC SMS)": ("attack", dict(
+        amount=2000, new_payee=True, started_from="link", hour=20.0, payee_age_days=10.0)),
 }
 
 
@@ -441,6 +457,7 @@ def _overall_note(info: dict) -> str:
 
 def _write_report(out, summary, per_type, loao, pres, hyb, rel, info):
     keep = ["model", "avg_precision", "roc_auc", "recall_at_1pct", "recall_at_5pct",
+            "recall_takeover_at_5pct", "recall_manipulation_at_5pct",
             "value_caught_at_5pct", "genuine_flagged_at_5pct", "monotonic_violation_rate",
             "decision_lost_rate", "latency_ms_p50"]
     n = summary[summary.scenario == "normal"].sort_values("val_avg_precision", ascending=False)
