@@ -34,7 +34,7 @@ Docker:
 
 ```bash
 docker build -t upi-stepup .
-docker run --rm -p 8000:8000 upi-stepup
+docker run --rm -p 8000:10000 upi-stepup
 ```
 
 The committed production frontend is served by FastAPI, so Node.js is not
