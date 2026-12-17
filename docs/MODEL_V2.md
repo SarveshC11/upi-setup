@@ -44,6 +44,10 @@ Data v2 changes that:
 | `policy/receiver_guard.py` | The manipulation bit and the receiving-account guard |
 | `eval/receiver_guard_eval.py` | Checks layer 2 on validation seeds, writes `results/receiver_guard_v1/` |
 | `tests/test_receiver_guard.py` | Guard behaviour on hand-made cases (mules, busy shops, abusers, fading) |
+| `configs/model/policy_comparison.yaml`, `eval/policy_comparison.py` | Step 3 policy comparison on test seeds |
+| `service/decision_v3.py` | One decision per payment: model, rules backup, reasons, actions, guard memory |
+| `frontend/src/components/phone-demo.tsx` | Phone demo and mule demo (built into `service/web/`) |
+| `render.yaml`, `Dockerfile`, `docs/DEPLOY_RENDER.md` | Online deployment |
 
 ## Run it
 
@@ -205,6 +209,81 @@ Guard v2 stops about 45% of the money sent to fresh mule accounts but only about
 rented or mixed-use accounts, mostly because half of rented account holders are assumed to pass
 the identity check. Settings were chosen on these validation periods (flagged share 0.30,
 pass-through 0.7); the policy comparison will report on untouched test seeds.
+
+## Step 3: anti-scam policies compared (headline result)
+
+`python -m eval.policy_comparison --out results/policy_comparison` (about 20 s) compares, on the
+untouched test seeds, how much scam money each policy stops before it is cashed out, and what
+it costs honest people. Assumptions: `configs/model/policy_comparison.yaml` (complaint
+processing time, cancel chance during cooling-off, sender-side stop chance by tier) plus
+`configs/model/receiver_guard.yaml`. A sensitivity table varies the most uncertain ones.
+
+Results (5 test periods, synthetic):
+
+| Policy | Scam money stopped | Honest cost |
+|---|---|---|
+| Today: freeze after a complaint | 14% | none up front |
+| 4-hour delay on a first payment > Rs 2,000 | 35% | 26 per 1,000 honest payments delayed 4 h |
+| 1-hour delay on payments > Rs 10,000 | 29% | 12 per 1,000 delayed 1 h |
+| Layer 1 only (risk model at the payer) | 67% | 39 per 1,000 step-up, 11 per 1,000 held/blocked |
+| Layer 2 only (receiving-account guard) | 37% | about 7 honest accounts per period, one ~15 min pause (almost all sellers / donations / landlords; 0.4 troublemaker-targeted shops; 0 ordinary) |
+| Guard + follow the hop | 38% | same as guard |
+| Guard + follow the hop from watch (upper bound for tracing) | 38% | same as guard (downstream honest cost not measured) |
+| Guard + follow the hop + complaints | 45% | same as guard |
+| Full system (layer 1 + guard + follow + complaints) | 80% | layer 1 step-ups + the guard's pauses |
+
+What the results do and do not show:
+- The guard mainly adds protection against manipulation scams (layer 1 alone stops 52% of
+  that money, the full system 72%).
+- Following the hop adds little (+0.7 points; +1.1 even when tracing starts at the moment the
+  account goes on watch). The report's "where was the money" table explains why: of all scam
+  rupees, 36% go to mules the guard never recognises, 16% arrived before the watch and were
+  already cashed out, 0.6% sat in the next account (all tracing can reach), 4% were still at the
+  mule and 44% arrived after the watch. The bottleneck is recognising mules earlier and more
+  often, not tracing further. In the simulation every downstream account is a scam account, so
+  the honest cost of tracing is not measured.
+- Abuse test: about 6 shops per period are targeted by troublemakers; 0.4 meet a ~15 minute
+  pause on one outgoing transfer (they keep receiving money). Of about 48 honest look-alike
+  accounts, 7 meet such a pause; no ordinary honest account does.
+- Chart for slides: `results/policy_comparison/money_stopped.png`.
+- The headline depends on assumptions. The sensitivity grid varies report rates, the chance a
+  rented mule passes the identity check, the chance a victim cancels during a cooling-off delay,
+  and the sender-side stop chances (halved or as configured). Across it the full system stops
+  54 to 83% of scam money, against 9 to 14% for today's process and 28 to 41% for the 4-hour
+  rule. Halving the sender-side stop chances is what pulls the full system down to 54%.
+These numbers come from our simulator and our assumptions, not from real fraud data.
+
+## Steps 4 to 6: the app (one decision, phone demo, Render)
+
+**Backend** (`service/decision_v3.py`, endpoints in `service/api.py`)
+- `POST /v3/decide` with `{"payment": {...}, "payer_id": ..., "payee_id": ...}` returns ONE
+  decision: tier 0 to 3, who decided (`model`, `rules`, `model + rules floor`,
+  `model + rules (unfamiliar input)`), the top 3 reasons with plain-language advice, and an
+  action matched to the kind of evidence:
+  - manipulation (on a call, screen share, link, QR to a new payee, collect): "this looks like a
+    scam", hang up, cooling-off, 1930;
+  - takeover (SIM / device change, wrong PINs, rapid payments, far away): "we could not confirm
+    it is you", verify by net banking or branch, never a call-back to this phone;
+  - step-up skips SMS OTP when the SIM changed recently.
+- The rules always run. They decide alone when the model file is missing or invalid, the call
+  fails, it is slower than the latency budget (50 ms), and the rules floor (70 points) forces a
+  block. Inputs outside the training range make the decision take the stricter of model and
+  rules.
+- Reasons: for each active signal, how much the model's risk drops if that one signal were
+  switched off.
+- Layer 2 demo memory: payments sent with a `payee_id` feed the receiving-account guard
+  (`run_guard_v2`, the same function evaluated offline). `POST /v3/outflow` tries an onward
+  transfer, `GET /v3/account/{id}` shows the guard state, `POST /v3/reset` clears it.
+- Tests: `tests/test_api_v3.py`.
+
+**Frontend** (`frontend/src/components/phone-demo.tsx`, built into `service/web/`)
+- First tab "Phone demo": pick a story (honest or scam) or set each signal, pay, and see the
+  customer's screen for the tier, the reasons with advice, who decided and the manipulation bit.
+- Mule demo: three victims pay one rented account by QR while on a call; on the third the
+  account goes on watch; "scammer moves the money" is paused, with the message victims receive.
+- The old rule-engine tabs remain behind it.
+
+**Render**: see `docs/DEPLOY_RENDER.md` (`render.yaml`, Dockerfile trains the model at build).
 
 ## Train and save the chosen model
 

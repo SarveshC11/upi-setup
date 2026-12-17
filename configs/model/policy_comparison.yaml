@@ -1,0 +1,34 @@
+# Step 3: comparing anti-scam policies on the untouched TEST seeds.
+#
+# Every number here is an ASSUMPTION about how people and banks behave. The report shows how
+# results move when the most uncertain ones change. Never tune these on test seeds.
+
+# Today's process: a victim reports (when, and if, data says so); the cyber cell and banks then
+# freeze the receiving account and the accounts the money went through. Money is stopped only
+# if it has not been cashed out by the time the freeze lands.
+complaint_processing_hours: 24
+
+# Cooling-off rules delay a payment; the scam is stopped only if the victim cancels during the
+# delay. Manipulated victims are often still on the call with the scammer.
+cooling_off:
+  first_payment_4h:      # government proposal (2023): first payment above Rs 2,000 to a new person
+    min_amount: 2000
+    delay_hours: 4
+  rbi_1h:                # reported RBI proposal: high-value person-to-person payments
+    min_amount: 10000
+    delay_hours: 1
+  cancel_prob:           # chance a victim cancels during the delay
+    takeover: 0.60       # the real owner sees an alert for a payment they never made
+    manipulation: 0.15   # the victim is being coached; a short wait rarely breaks the spell
+
+# Sender-side holds from the risk model's tier (layer 1). Chance the payment is stopped:
+sender_stop_prob:
+  takeover:     {"1": 0.35, "2": 0.70, "3": 0.95}
+  manipulation: {"1": 0.05, "2": 0.30, "3": 0.60}   # the victim can verify and pay anyway
+
+# Uncertain assumptions to vary in the sensitivity table
+sensitivity:
+  report_prob_scale: [0.5, 1.0]          # victims report half as often / as configured
+  rented_mule_kyc_pass: [0.25, 0.5, 0.75]
+  manipulation_cancel_prob: [0.05, 0.15, 0.30]
+  sender_stop_scale: [0.5, 1.0]          # sender-side stop chances halved / as configured

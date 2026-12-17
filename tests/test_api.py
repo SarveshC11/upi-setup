@@ -218,7 +218,12 @@ def test_web_app_is_served(client):
     r = client.get("/", follow_redirects=False)
     assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"
     page = client.get("/ui/")
-    assert page.status_code == 200 and "Step-up simulation engine" in page.text
+    assert page.status_code == 200 and "<title>SafePay</title>" in page.text
+    # "Add to Home Screen" support: the manifest and its icons are served
+    manifest = client.get("/ui/manifest.json")
+    assert manifest.status_code == 200 and manifest.json()["display"] == "standalone"
+    for icon in manifest.json()["icons"]:
+        assert client.get(f"/ui/{icon['src']}").status_code == 200
     # The built React app (frontend/ -> service/web/) must reference assets that are served.
     assets = re.findall(r'(?:src|href)="(/ui/assets/[^"]+)"', page.text)
     assert any(a.endswith(".js") for a in assets) and any(a.endswith(".css") for a in assets)

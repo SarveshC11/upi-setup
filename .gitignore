@@ -15,6 +15,10 @@ results/*
 frontend/node_modules/
 frontend/dist/
 
-# model v2 data config and benchmark results
+# model v2: data config and result folders that must be committed
 !configs/data/
 !results/benchmark_v2/
+!results/receiver_guard_v1/
+!results/policy_comparison/
+# trained model files are rebuilt with: python -m baselines.train_risk_model
+models/upi-risk-v3.*

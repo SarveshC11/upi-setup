@@ -1,4 +1,18 @@
-# upi-stepup
+# UPI step-up authentication demo
+
+> **New (model v3 + receiving-account guard):** start the app. `/ui/` is the **UPI app** (full screen on a
+> phone, in a phone frame on a laptop); `/ui/#/admin` is the **bank admin dashboard** with the live network
+> animation. Full system description for the paper/report: `docs/PROJECT_CONTEXT.md`.
+> Mac quick start:
+> ```bash
+> python3 -m venv .venv && source .venv/bin/activate
+> python -m pip install -e ".[dev,ml]"
+> python -m baselines.train_risk_model
+> python -m uvicorn service.api:app --port 8000      # then open http://127.0.0.1:8000/
+> ```
+> What it does, how it was evaluated, and all results: `docs/MODEL_V2.md`.
+> Put it online: `docs/DEPLOY_RENDER.md`. Synthetic research demo, not a real payment system.
+
 
 Adaptive step-up authentication for UPI-style payments: a simulator, an explainable
 rule-based policy engine, an evaluation pipeline, and a decision service with a web app.
@@ -34,7 +48,7 @@ Docker:
 
 ```bash
 docker build -t upi-stepup .
-docker run --rm -p 8000:10000 upi-stepup
+docker run --rm -p 8000:8000 upi-stepup
 ```
 
 The committed production frontend is served by FastAPI, so Node.js is not

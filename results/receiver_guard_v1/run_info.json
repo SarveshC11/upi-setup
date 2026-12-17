@@ -1,0 +1,61 @@
+{
+  "validation_seeds": [
+    11,
+    12
+  ],
+  "train_seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "guard_periods": [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20
+  ],
+  "quick": false,
+  "tier_thresholds": {
+    "1": 0.01591986530000283,
+    "2": 0.12203401490058853,
+    "3": 0.39932379490703823
+  },
+  "guard": {
+    "full_weight_amount": 2000.0,
+    "half_life_hours": 24.0,
+    "lookback_hours": 168.0,
+    "score_threshold": 2.0,
+    "min_flagged_payers": 3,
+    "min_flagged_share": 0.3,
+    "hold_hours": 48.0
+  },
+  "bit": {
+    "context": {
+      "on_call": true,
+      "remote": true,
+      "link": true,
+      "qr_to_new_payee": true,
+      "collect": true
+    },
+    "min_risk": "tier1"
+  },
+  "outflow_hold": {
+    "watch_hours": 72.0,
+    "window_hours": 48.0,
+    "min_pass_through": 0.7,
+    "min_amount": 1000.0
+  },
+  "simulation_assumptions": {
+    "honest_release_minutes": 15.0,
+    "rented_mule_kyc_pass": 0.5
+  },
+  "seconds": 197.6
+}

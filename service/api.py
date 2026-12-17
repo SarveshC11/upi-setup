@@ -27,13 +27,21 @@ from common.config import WEIGHT_KEYS, Config, check_thresholds, load_config
 from eval.metrics import evaluate, sweep
 from policy.engine import make_engine, score, tier_for
 from service.decision_log import DecisionLog
+from service.decision_v3 import DecisionEngine
 from service.schemas import (
+    AccountStatus,
+    AdvanceRequest,
     BaselinePoint,
     BatchRequest,
     BatchResponse,
     CompareResponse,
     CurvePoint,
+    DecideRequest,
+    DecideResponse,
     HealthResponse,
+    KycRequest,
+    OutflowRequest,
+    OutflowResponse,
     Payment,
     PolicyUpdate,
     PolicyView,
@@ -44,6 +52,59 @@ from service.schemas import (
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+RESULTS_DIR = ROOT / "results" / "policy_comparison"
+RESULT_LABELS = {
+    "today": "Today: freeze after a complaint",
+    "cooling_4h": "4-hour delay on first payment > Rs 2,000",
+    "cooling_rbi_1h": "1-hour delay on payments > Rs 10,000",
+    "sender_model": "Layer 1: risk model at the payer",
+    "guard": "Layer 2: receiving-account guard",
+    "guard_follow": "Guard + follow the hop",
+    "guard_follow_watch": "Guard + follow from watch",
+    "guard_follow_today": "Guard + follow + complaints",
+    "full_system": "Full system (this project)",
+}
+
+
+def policy_results(folder: Path = RESULTS_DIR) -> dict:
+    """The Step 3 policy table (test seeds) for the dashboard; empty if not generated."""
+    f = folder / "summary.csv"
+    if not f.is_file():
+        return {"available": False, "policies": []}
+
+    df = pd.read_csv(f, header=[0, 1], index_col=0)
+    df = df[[c for c in df.columns if c[0] != "seed"]]
+
+    def num(row, col, stat="mean"):
+        v = row.get((col, stat))
+        return None if v is None or pd.isna(v) else round(float(v), 2)
+
+    rows = []
+    for name, row in df.iterrows():
+        rows.append({
+            "policy": name, "label": RESULT_LABELS.get(name, name),
+            "scam_money_stopped_pct": num(row, "scam_money_stopped_pct"),
+            "scam_money_stopped_min": num(row, "scam_money_stopped_pct", "min"),
+            "scam_money_stopped_max": num(row, "scam_money_stopped_pct", "max"),
+            "takeover_pct": num(row, "takeover_money_stopped_pct"),
+            "manipulation_pct": num(row, "manipulation_money_stopped_pct"),
+            "honest_delayed_per_1000": num(row, "honest_payments_delayed_per_1000"),
+            "honest_step_up_per_1000": num(row, "honest_step_up_per_1000"),
+            "honest_hold_or_block_per_1000": num(row, "honest_hold_or_block_per_1000"),
+            "honest_accounts_paused": num(row, "honest_accounts_paused"),
+            "ordinary_accounts_paused": num(row, "ordinary_accounts_paused"),
+        })
+    where = {}
+    if "guard" in df.index:
+        g = df.loc["guard"]
+        for k in ("mule_never_watched", "before_watch_already_cashed_out",
+                  "before_watch_in_next_account", "before_watch_still_at_mule",
+                  "arrived_after_watch"):
+            where[k] = num(g, f"where_{k}_pct")
+    return {"available": True, "synthetic": True, "seeds": "test seeds 101-105",
+            "policies": rows, "where_money_was": where}
 
 
 def policy_version(weights: dict[str, int], thresholds: list[int]) -> str:
@@ -150,6 +211,7 @@ def create_app(config_path: str | Path | None = None,
     ml_challenger = _load_ml_challenger(os.environ.get("UPI_ML_MODEL"))
     lock = threading.Lock()
     state = {"policy": PolicyState.from_config(cfg)}
+    engine = DecisionEngine(lambda: state["policy"])
 
     app = FastAPI(title="UPI step-up decision service", version="0.1.0")
     app.add_middleware(ProcessTimeMiddleware)
@@ -310,6 +372,63 @@ def create_app(config_path: str | Path | None = None,
             "evasive": req.evasive, "policy_version": pol.version,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
         }
+
+    # ------------------------------------------------------------- v3: one decision
+
+    @app.get("/v3/info")
+    def v3_info() -> dict:
+        return engine.info()
+
+    @app.post("/v3/decide", response_model=DecideResponse)
+    def v3_decide(req: DecideRequest) -> dict:
+        if req.payment.amount > cfg.service.max_amount:
+            raise HTTPException(422, f"amount: must be at most {cfg.service.max_amount:g}")
+        rec = req.payment.model_dump()
+        result = engine.decide(rec)
+        if req.payee_id:
+            result["receiving_account"] = engine.record_payment(
+                rec, req.payer_id or "anonymous", req.payee_id, result["manipulation_bit"],
+                ts=req.ts_minutes, tier=result["tier"], risk_score=result["risk_score"])
+        risk = result["risk"]
+        log.append({**DecisionLog.entry(rec, {
+            "score": result["rules"]["score"] if risk is None else round(risk * 100),
+            "raw_total": result["rules"]["score"],
+            "breakdown": [{"signal": r["key"], "points": round(r["impact"])}
+                          for r in result["reasons"]],
+            "tier": result["tier"], "thresholds": current().thresholds,
+            "policy_version": result["model_version"] or "rules"}),
+            "decided_by": result["decided_by"]})
+        return result
+
+    @app.post("/v3/outflow", response_model=OutflowResponse)
+    def v3_outflow(req: OutflowRequest) -> dict:
+        return engine.record_outflow(req.account, req.amount, ts=req.ts_minutes,
+                                     to_account=req.to_account)
+
+    @app.post("/v3/kyc", response_model=AccountStatus)
+    def v3_kyc(req: KycRequest) -> dict:
+        return engine.record_kyc(req.account, req.result)
+
+    @app.post("/v3/advance")
+    def v3_advance(req: AdvanceRequest) -> dict:
+        return {"now_minutes": round(engine.advance(req.minutes), 2)}
+
+    @app.get("/v3/network")
+    def v3_network() -> dict:
+        return engine.network()
+
+    @app.get("/v3/results")
+    def v3_results() -> dict:
+        return policy_results()
+
+    @app.get("/v3/account/{account}", response_model=AccountStatus)
+    def v3_account(account: str) -> dict:
+        return engine.account_status(account)
+
+    @app.post("/v3/reset")
+    def v3_reset() -> dict:
+        engine.guard.reset()
+        return {"status": "reset"}
 
     @app.get("/decisions")
     def decisions(limit: int = Query(50, ge=1)) -> dict:

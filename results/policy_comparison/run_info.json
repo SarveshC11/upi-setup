@@ -1,0 +1,103 @@
+{
+  "test_seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "train_seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "quick": false,
+  "tier_thresholds": {
+    "1": 0.01591986530000283,
+    "2": 0.12203401490058853,
+    "3": 0.39932379490703823
+  },
+  "assumptions": {
+    "complaint_processing_hours": 24,
+    "cooling_off": {
+      "first_payment_4h": {
+        "min_amount": 2000,
+        "delay_hours": 4
+      },
+      "rbi_1h": {
+        "min_amount": 10000,
+        "delay_hours": 1
+      },
+      "cancel_prob": {
+        "takeover": 0.6,
+        "manipulation": 0.15
+      }
+    },
+    "sender_stop_prob": {
+      "takeover": {
+        "1": 0.35,
+        "2": 0.7,
+        "3": 0.95
+      },
+      "manipulation": {
+        "1": 0.05,
+        "2": 0.3,
+        "3": 0.6
+      }
+    },
+    "sensitivity": {
+      "report_prob_scale": [
+        0.5,
+        1.0
+      ],
+      "rented_mule_kyc_pass": [
+        0.25,
+        0.5,
+        0.75
+      ],
+      "manipulation_cancel_prob": [
+        0.05,
+        0.15,
+        0.3
+      ],
+      "sender_stop_scale": [
+        0.5,
+        1.0
+      ]
+    }
+  },
+  "guard": {
+    "manipulation_bit": {
+      "context": {
+        "on_call": true,
+        "remote": true,
+        "link": true,
+        "qr_to_new_payee": true,
+        "collect": true
+      },
+      "min_risk": "tier1"
+    },
+    "receiver_guard": {
+      "full_weight_amount": 2000.0,
+      "half_life_hours": 24.0,
+      "lookback_hours": 168.0,
+      "score_threshold": 2.0,
+      "min_flagged_payers": 3,
+      "min_flagged_share": 0.3,
+      "hold_hours": 48.0
+    },
+    "outflow_hold": {
+      "watch_hours": 72.0,
+      "window_hours": 48.0,
+      "min_pass_through": 0.7,
+      "min_amount": 1000.0
+    },
+    "simulation_assumptions": {
+      "honest_release_minutes": 15.0,
+      "rented_mule_kyc_pass": 0.5
+    }
+  },
+  "seconds": 17.7
+}

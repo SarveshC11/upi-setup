@@ -5,7 +5,7 @@ import { defineConfig } from "vite"
 
 // The FastAPI service serves the built app from service/web at /ui/.
 // `npm run dev` proxies API calls to a service running on port 8000.
-const API_PATHS = ["/health", "/policy", "/score", "/compare", "/simulate", "/decisions"]
+const API_PATHS = ["/health", "/policy", "/score", "/compare", "/simulate", "/decisions", "/v3"]
 
 export default defineConfig({
   base: "/ui/",

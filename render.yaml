@@ -1,0 +1,17 @@
+# Render blueprint: one Docker web service that serves the API and the phone demo.
+# In Render: New > Blueprint > pick this repository. Or New > Web Service > Docker.
+services:
+  - type: web
+    name: upi-stepup-demo
+    runtime: docker
+    plan: free                 # free instances sleep after ~15 min idle; open the link a minute
+                               # before presenting, or pick a paid plan to keep it awake
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # The free plan has a fraction of one CPU, so a model call can take several times longer
+      # than on a laptop (about 13 ms median, 25 ms worst case measured on 2 busy CPU cores).
+      # 250 ms keeps the demo on the model; production hardware should keep the 50 ms default.
+      - key: UPI_MODEL_LATENCY_MS
+        value: "250"

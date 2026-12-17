@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "@fontsource-variable/roboto";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -150,4 +151,52 @@
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}
+
+/* ------------------------------------------------------------------ tab 1: phone app */
+
+.app-page {
+  display: flex;
+  gap: 2rem;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 1.5rem;
+}
+.app-phone-col { flex: none; }
+.phone-shell {
+  --ph: min(844px, calc(100svh - 7rem));
+  height: var(--ph);
+  width: calc(var(--ph) * 390 / 844);
+  min-height: 560px;
+  min-width: calc(560px * 390 / 844);
+  border-radius: 54px;
+  padding: 11px;
+  background: linear-gradient(145deg, #2b2f36, #121418);
+  box-shadow: 0 30px 60px -20px rgb(26 115 232 / 0.35), 0 0 0 2px #3c4043 inset, 0 0 0 1px #000;
+}
+.phone-screen {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 44px;
+  background: #fff;
+}
+.phone-sharing { box-shadow: inset 0 0 0 3px #d93025; }
+
+/* a real phone: the app is the whole screen (no frame, no page header) */
+@media (max-width: 639px) {
+  .app-page { display: block; padding: 0; }
+  .phone-shell {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    border-radius: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    background: #fff;
+    box-shadow: none;
+  }
+  .phone-screen { border-radius: 0; }
 }

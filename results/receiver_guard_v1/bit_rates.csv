@@ -1,0 +1,6 @@
+group,payments,context_pct,bit_pct
+honest (ordinary),59400.0,22.57,3.3
+honest (look-alike payers),540.0,76.44,56.63
+honest (troublemakers),60.0,94.83,84.0
+takeover attacks,165.0,20.97,20.91
+manipulation attacks,749.0,94.9,91.83
