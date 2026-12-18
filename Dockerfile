@@ -17,9 +17,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Dependencies first so code edits do not invalidate this layer.
+# scikit-learn is pinned to the version the paper's model was trained with, so the model trained
+# below is the same one (same seeds, same library = same tier cut-offs).
 COPY pyproject.toml README.md ./
 RUN mkdir -p common sim policy baselines eval service tools \
-    && pip install ".[ml]" \
+    && pip install ".[ml]" "scikit-learn==1.9.1" \
     && pip uninstall -y upi-stepup
 
 COPY common ./common
@@ -30,6 +32,7 @@ COPY eval ./eval
 COPY service ./service
 COPY tools ./tools
 COPY configs ./configs
+COPY results/policy_comparison ./results/policy_comparison
 
 # Train the risk model with the exact libraries installed above (synthetic data, ~1 minute).
 # If training fails, the build still succeeds and the app runs on the rules (see /v3/info).

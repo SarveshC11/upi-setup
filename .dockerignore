@@ -7,7 +7,9 @@ venv
 .pytest_cache
 .ruff_cache
 *.egg-info
-results
+# results: only the policy table the dashboard's Results panel reads goes in the image
+results/*
+!results/policy_comparison
 docs
 tests
 reference

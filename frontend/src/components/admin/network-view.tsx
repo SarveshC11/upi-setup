@@ -144,12 +144,13 @@ function ScoreRing({ score, threshold, color }: { score: number; threshold: numb
 }
 
 // ---------------------------------------------------------------- the view
-export function NetworkView({ story, net, flight, focus, onSelect }: {
+export function NetworkView({ story, net, flight, focus, onSelect, pace = 1 }: {
   story: NetStory
   net: NetworkState | null
   flight: Flight | null
   focus: string
   onSelect: (id: string) => void
+  pace?: number   // 1 = original speed, 2 = twice as slow
 }) {
   const byId = new Map(story.nodes.map((n) => [n.id, n]))
   const acc = new Map<string, NetAccount>((net?.accounts ?? []).map((a) => [a.id, a]))
@@ -237,7 +238,7 @@ export function NetworkView({ story, net, flight, focus, onSelect }: {
               stroke={color} strokeWidth={e.kind === "move" ? 2.6 : 1.6} strokeOpacity={0.85}
               strokeDasharray={e.kind === "pay" && e.bit ? "6 4" : e.traced ? "2 5" : undefined}
               markerEnd={e.paused || e.blocked ? undefined : "url(#nv-arrow)"} filter="url(#nv-glow-line)"
-              initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.5 }} />
+              initial={{ pathLength: 0 }} animate={{ pathLength: 1 }} transition={{ duration: 0.5 * pace }} />
             {e.blocked && (
               <g transform={`translate(${mx} ${my})`}>
                 <circle r={10} fill={C.red} />
@@ -333,29 +334,29 @@ export function NetworkView({ story, net, flight, focus, onSelect }: {
             <motion.circle r={7} fill={f.kind === "pay" ? (f.bit ? "#ff8a80" : C.blueHot) : f.paused ? C.red : "#ffb74d"} filter="url(#nv-glow)"
               initial={{ cx: f.a.x, cy: f.a.y, opacity: 1 }}
               animate={{ cx: f.a.x + (f.b.x - f.a.x) * stopAt(f), cy: f.a.y + (f.b.y - f.a.y) * stopAt(f), opacity: stopAt(f) < 1 ? 1 : [1, 1, 0] }}
-              transition={{ duration: 1.0, ease: "easeInOut", opacity: { duration: 1.6, times: [0, 0.6, 1] } }} />
+              transition={{ duration: 1.0 * pace, ease: "easeInOut", opacity: { duration: 1.6 * pace, times: [0, 0.6, 1] } }} />
             <motion.text initial={{ x: f.a.x, y: f.a.y - 12, opacity: 0 }}
               animate={{ x: f.a.x + (f.b.x - f.a.x) * stopAt(f), y: f.a.y + (f.b.y - f.a.y) * stopAt(f) - 12, opacity: [0, 1, 1, 0] }}
-              transition={{ duration: 1.0, opacity: { duration: 1.8, times: [0, 0.15, 0.7, 1] } }} textAnchor="middle" fontSize={11} fontWeight={600} fill={C.text}>
+              transition={{ duration: 1.0 * pace, opacity: { duration: 1.8 * pace, times: [0, 0.15, 0.7, 1] } }} textAnchor="middle" fontSize={11} fontWeight={600} fill={C.text}>
               ₹{inr(f.amount)}
             </motion.text>
             {f.kind === "pay" && !f.blocked && (
               <motion.text x={f.b.x + 34} textAnchor="middle" fontSize={22} fontWeight={800}
                 fill={f.bit ? "#ff6b6b" : C.sub} filter="url(#nv-glow)"
                 initial={{ y: f.b.y - 30, opacity: 0, scale: 0.6 }} animate={{ y: f.b.y - 70, opacity: [0, 1, 1, 0], scale: 1 }}
-                transition={{ delay: 0.95, duration: 1.6 }}>
+                transition={{ delay: 0.95 * pace, duration: 1.6 * pace }}>
                 {f.bit ? "+1" : "+0"}
               </motion.text>
             )}
             {f.blocked && (
               <motion.text x={(f.a.x + f.b.x) / 2} y={(f.a.y + f.b.y) / 2 - 22} textAnchor="middle" fontSize={12} fontWeight={700} fill={C.red}
-                initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 1, 0] }} transition={{ delay: 0.9, duration: 2 }}>
+                initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 1, 0] }} transition={{ delay: 0.9 * pace, duration: 2 * pace }}>
                 BLOCKED AT THE PAYER (LAYER 1)
               </motion.text>
             )}
             {f.paused && (
               <motion.text x={(f.a.x + f.b.x) / 2} y={(f.a.y + f.b.y) / 2 - 30} textAnchor="middle" fontSize={12} fontWeight={700}
-                fill={f.traced ? C.purple : C.red} initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 1, 0] }} transition={{ delay: 0.9, duration: 2.2 }}>
+                fill={f.traced ? C.purple : C.red} initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 1, 0] }} transition={{ delay: 0.9 * pace, duration: 2.2 * pace }}>
                 {f.traced ? "HELD: TRACED MONEY" : "PAUSED BY THE GUARD"}
               </motion.text>
             )}

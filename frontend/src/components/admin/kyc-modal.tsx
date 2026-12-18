@@ -13,11 +13,14 @@ const PROFILE_TEXT: Record<KycProfile, string> = {
 }
 
 // Simulated video KYC. The outcome comes from the account type; the result is sent to the server.
-export function KycModal({ account, label, profile, auto, onDone, onClose }: {
+// `auto` = part of the story: the presenter starts it, and it cannot be closed half-way.
+export function KycModal({ account, label, profile, auto, autoStart = false, pace = 1, onDone, onClose }: {
   account: string
   label: string
   profile: KycProfile
   auto: boolean
+  autoStart?: boolean   // full-run playback: starts by itself
+  pace?: number         // 1 = original speed, 2 = twice as slow
   onDone: (pass: boolean) => void
   onClose: () => void
 }) {
@@ -28,27 +31,27 @@ export function KycModal({ account, label, profile, auto, onDone, onClose }: {
   useEffect(() => { done.current = onDone }, [onDone])
 
   useEffect(() => {
-    if (!auto) return
-    const id = setTimeout(() => setStep(0), 400)
+    if (!autoStart) return
+    const id = setTimeout(() => setStep((s) => (s < 0 ? 0 : s)), 1200 * pace)
     return () => clearTimeout(id)
-  }, [auto])
+  }, [autoStart, pace])
 
   useEffect(() => {
     if (step < 0) return
     if (step >= CHECKS.length || step > failAt) {
-      const id = setTimeout(() => done.current(outcome), auto ? 1600 : 900)
+      const id = setTimeout(() => done.current(outcome), 2200 * pace)
       return () => clearTimeout(id)
     }
-    const id = setTimeout(() => setStep((s) => s + 1), 750)
+    const id = setTimeout(() => setStep((s) => s + 1), 900 * pace)
     return () => clearTimeout(id)
-  }, [step, failAt, outcome, auto])
+  }, [step, failAt, outcome, pace])
 
   const finished = step >= CHECKS.length || step > failAt
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-[#0b0f19]/70 p-6 backdrop-blur-sm" onClick={onClose}>
       <motion.div initial={{ scale: 0.94, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} onClick={(e) => e.stopPropagation()}
         className="grid w-full max-w-3xl grid-cols-[1.1fr_1fr] overflow-hidden rounded-3xl bg-white shadow-2xl">
-        <div className="relative grid aspect-[4/3] place-items-center bg-[#0b1220]">
+        <div className="relative grid min-h-[340px] place-items-center bg-[#0b1220]">
           <svg viewBox="0 0 200 150" className="h-3/4">
             <circle cx="100" cy="62" r="30" fill="#2a3550" />
             <path d="M40 150 C45 105 155 105 160 150 Z" fill="#2a3550" />
@@ -68,6 +71,7 @@ export function KycModal({ account, label, profile, auto, onDone, onClose }: {
         </div>
         <div className="grid content-start gap-3 p-6">
           <div className="flex items-center gap-2 text-[17px] font-medium text-[#202124]"><VideoIcon className="size-5 text-[#1a73e8]" /> Video KYC</div>
+          {auto && <div className="w-fit rounded-full bg-[#e8f0fe] px-2.5 py-0.5 text-[11px] text-[#1967d2]">Part of the story</div>}
           <div className="text-[13px] text-[#3c4043]">Account <b>{label}</b> <span className="font-mono text-[11px] text-[#5f6368]">({account})</span></div>
           <div className="rounded-xl bg-[#f8f9fa] p-3 text-[12px] text-[#5f6368]">{PROFILE_TEXT[profile]}</div>
           <ul className="grid gap-2 text-[13px]">
@@ -84,7 +88,9 @@ export function KycModal({ account, label, profile, auto, onDone, onClose }: {
               )
             })}
           </ul>
-          {step < 0 ? (
+          {step < 0 && autoStart ? (
+            <div className="text-[12px] text-[#5f6368]">Starting…</div>
+          ) : step < 0 ? (
             <button type="button" onClick={() => setStep(0)} className="mt-2 h-11 rounded-full bg-[#1a73e8] text-[14px] font-medium text-white">Start video KYC</button>
           ) : finished ? (
             <div className="text-[12px] text-[#5f6368]">{outcome ? "The account is cleared for the watch period." : "The case goes to the cyber cell (1930) with the guard's evidence: which payers were flagged and when."}</div>
